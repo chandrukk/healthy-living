@@ -530,6 +530,7 @@ function mealSlots(p) {
 // ---------- Tabs ----------
 let currentTab = null;
 let viewDate = todayKey();
+let catchUp = false;
 let progressRange = 7;
 
 function showTab(tab) {
@@ -701,8 +702,16 @@ function renderToday() {
   const lowMoodRun = recentMoods.every(m => m === 1);
   const showReminder = k === t && p.reminderTime && !hasEntry(t) &&
     (new Date().getHours() * 60 + new Date().getMinutes()) >= timeToMin(p.reminderTime);
+  // HL-27: offer a quick catch-up when yesterday was missed (only once you've started logging).
+  const yk = addDays(t, -1);
+  const showCatchUp = k === t && !hasEntry(yk) && meta.skipCatchUp !== yk && Object.keys(logs).some(d => d < yk);
+  const inCatchUp = catchUp && k === yk;
+  if (k !== yk) catchUp = false;
+  const logStreak = streak(hasEntry);
 
   app.innerHTML = `
+    ${showCatchUp ? `<div class="banner warn row between"><span>You didn't log yesterday. Fill in sleep, mood and water in about 30 seconds?</span>
+      <span class="row"><button class="btn" data-act="catchUp">Fill in yesterday</button><button class="btn secondary" data-act="skipCatchUp">Skip</button></span></div>` : ''}
     ${showReminder ? '<div class="banner warn">Reminder: you haven\'t logged today yet. It takes under 2 minutes.</div>' : ''}
     ${backupDue() ? `<div class="banner warn row between"><span>Your entries live only on this phone. Save a backup so you can't lose them${meta.lastBackup ? ` (last one ${daysBetween(dateKey(new Date(meta.lastBackup)), t)} days ago)` : ''}.</span>
       <button class="btn" data-act="backupNow">Save backup</button></div>` : ''}
@@ -713,7 +722,25 @@ function renderToday() {
         <h2 style="margin:0">${esc(prettyDate(k))}</h2>
         <button class="iconbtn" data-act="nextDay" aria-label="Next day" ${k >= t ? 'disabled' : ''}>&#8250;</button>
       </div>
+      ${k === t && logStreak > 0 ? `<p class="streak">&#128293; ${logStreak}-day logging streak${hasEntry(t) ? '' : '. Log today to keep it going.'}</p>` : ''}
     </div>
+    ${inCatchUp ? `
+    <div class="card catchup">
+      <h2>Quick fill for yesterday</h2>
+      <p class="muted small">Just the basics. Add more below if you remember.</p>
+      <div class="grid2">
+        <label class="field"><span>Hours slept</span>
+          <input type="number" inputmode="decimal" step="0.5" min="0" max="16" data-log="sleepHours" value="${L.sleepHours ?? ''}"></label>
+        <div class="field"><span>Glasses of water</span>
+          <div class="counter">
+            <button class="iconbtn" data-act="waterMinus" aria-label="Remove a glass">&minus;</button>
+            <span class="val">${L.water || 0}</span>
+            <button class="iconbtn" data-act="waterPlus" aria-label="Add a glass">+</button>
+          </div></div>
+      </div>
+      ${scaleField('mood', 'Mood', L.mood, 'low', 'great')}
+      <button class="btn" data-act="catchUpDone">Done, back to today</button>
+    </div>` : ''}
 
     <div class="quickbar" id="quickbar">${quickBarHTML(plan, L)}</div>
 
@@ -797,7 +824,11 @@ function renderToday() {
           <span class="muted">minutes</span>
         </div></div>
       <div class="field"><span>Did you connect with someone today?</span>
-        <button class="chip ${L.connected ? 'on' : ''}" data-act="connected">${L.connected ? '&#10003; Yes' : 'Not yet'}</button></div>
+        <div class="chips" role="group" aria-label="Did you connect with someone today?">
+          <button class="chip ${L.connected === true ? 'on' : ''}" data-connected="yes" aria-pressed="${L.connected === true}">${L.connected === true ? '&#10003; ' : ''}Yes</button>
+          <button class="chip ${L.connected === false ? 'on' : ''}" data-connected="no" aria-pressed="${L.connected === false}">Not yet</button>
+        </div>
+        <p class="muted small hint">A call, text, video chat or visit with a friend or family member counts.</p></div>
       <label class="field"><span>One good thing about today</span>
         <input type="text" data-log="goodThing" value="${esc(L.goodThing || '')}" placeholder="Big or small"></label>
     </div>
@@ -864,6 +895,13 @@ function onTodayClick(e) {
     return;
   }
   if (b.dataset.act === 'backupNow') { saveBackup(); return; }
+  if (b.dataset.act === 'catchUp') { catchUp = true; viewDate = addDays(todayKey(), -1); renderToday(); window.scrollTo(0, 0); return; }
+  if (b.dataset.act === 'skipCatchUp') { meta.skipCatchUp = addDays(todayKey(), -1); saveMeta(); renderToday(); return; }
+  if (b.dataset.act === 'catchUpDone') {
+    catchUp = false; viewDate = todayKey(); renderToday(); window.scrollTo(0, 0);
+    toast(hasEntry(addDays(todayKey(), -1)) ? 'Yesterday saved' : 'Nothing entered for yesterday');
+    return;
+  }
   if (b.dataset.act === 'quickMeal') {
     const slots = mealSlots(profile).map(s => s[0]);
     const next = slots.find(s => !(L.food || {})[s] && !(L.kcal || {})[s]) || slots[slots.length - 1];
@@ -874,6 +912,10 @@ function onTodayClick(e) {
   if (b.dataset.scale) {
     const n = Number(b.dataset.val);
     setLog(k, { [b.dataset.scale]: L[b.dataset.scale] === n ? '' : n });
+  } else if (b.dataset.connected) {
+    // true = yes, false = not yet; tapping the picked one again clears it
+    const v = b.dataset.connected === 'yes';
+    setLog(k, { connected: L.connected === v ? '' : v });
   } else if (b.dataset.meal) {
     const meals = Object.assign({}, L.meals || {});
     if (meals[b.dataset.meal] === b.dataset.val) delete meals[b.dataset.meal];
@@ -886,7 +928,6 @@ function onTodayClick(e) {
       case 'waterPlus': setLog(k, { water: (L.water || 0) + 1 }); break;
       case 'waterMinus': setLog(k, { water: Math.max(0, (L.water || 0) - 1) || '' }); break;
       case 'habit': setLog(k, { habit: L.habit ? '' : true }); break;
-      case 'connected': setLog(k, { connected: L.connected ? '' : true }); break;
       case 'mindPlus': setLog(k, { mindfulMin: (L.mindfulMin || 0) + 5 }); break;
       case 'mindMinus': setLog(k, { mindfulMin: Math.max(0, (L.mindfulMin || 0) - 5) || '' }); break;
       default: return;
@@ -1063,6 +1104,17 @@ function renderPlan() {
         <li><b>7 to 9 hours of sleep</b><span class="muted">${plan.curSleep != null ? `You currently sleep about ${round1(plan.curSleep)} hours.` : ''} ${plan.bedtimeTarget != null ? `This week, aim to be in bed by ${minToTime(plan.bedtimeTarget)} (15 minutes earlier each week).` : 'Keep your current schedule steady, even on weekends.'}</span></li>
       </ul>
     </div>
+    <div class="card" id="reminderCard">
+      <h2>Daily reminder to log</h2>
+      <p class="muted small">Add a repeating reminder to your phone's calendar so you get an alert even when the app is closed. Tapping the link in the event opens the app.</p>
+      <label class="field"><span>Remind me at</span>
+        <input type="time" id="reminderTime" value="${esc(p.reminderTime || DEFAULT_REMINDER)}"></label>
+      <div class="row">
+        <button class="btn" data-act="calIcs">Add to calendar</button>
+        <button class="btn secondary" data-act="calGoogle">Google Calendar</button>
+      </div>
+      <p class="muted small" style="margin-bottom:0">iPhone and Outlook: use <b>Add to calendar</b>, then tap <b>Add All</b>. Android: use <b>Google Calendar</b>, then <b>Save</b>. To change the time later, delete the old event and add a new one. If nothing happens on iPhone, open the app in Safari and try again.</p>
+    </div>
     <div class="card">
       <h2>This week's habit</h2>
       <p style="margin:0">${esc(plan.habit)}</p>
@@ -1077,6 +1129,80 @@ function renderPlan() {
       <button class="btn secondary" data-act="editAnswers" style="margin-top:10px">Update my answers</button>
     </div>
     <p class="muted small">These are general wellness targets from standard formulas (Mifflin-St Jeor for energy needs), not medical advice.</p>`;
+}
+
+// ---------- Calendar reminder (HL-26) ----------
+// A repeating calendar event gives a real phone alert without a push server.
+const DEFAULT_REMINDER = '20:00';
+const appURL = () => location.href.split('#')[0].split('?')[0];
+
+function reminderStart(time) {
+  // First event: today at that time if still ahead, otherwise tomorrow.
+  const [h, m] = (time || DEFAULT_REMINDER).split(':').map(Number);
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  if (d <= new Date()) d.setDate(d.getDate() + 1);
+  return d;
+}
+function icsStamp(d) {
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}T${p2(d.getHours())}${p2(d.getMinutes())}00`;
+}
+function icsEscape(s) {
+  return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+}
+function reminderICS(time) {
+  const start = reminderStart(time), end = new Date(start.getTime() + 5 * 60000);
+  const url = appURL();
+  const desc = `Open Healthy Living and log today. It takes under 2 minutes.\n${url}`;
+  return [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Healthy Living//Daily reminder//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    'BEGIN:VEVENT',
+    `UID:healthy-living-daily-${Date.now()}@healthy-living`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '')}`,
+    // No time zone suffix = "floating" local time, so it stays at the same clock time when you travel.
+    `DTSTART:${icsStamp(start)}`,
+    `DTEND:${icsStamp(end)}`,
+    'RRULE:FREQ=DAILY',
+    'SUMMARY:Log your day in Healthy Living',
+    `DESCRIPTION:${icsEscape(desc)}`,
+    `URL:${url}`,
+    'TRANSP:TRANSPARENT',
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Log your day in Healthy Living', 'TRIGGER:PT0M', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR'
+  ].join('\r\n') + '\r\n';
+}
+function googleCalendarURL(time) {
+  const start = reminderStart(time), end = new Date(start.getTime() + 5 * 60000);
+  const q = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: 'Log your day in Healthy Living',
+    details: `Open Healthy Living and log today. It takes under 2 minutes.\n${appURL()}`,
+    dates: `${icsStamp(start)}/${icsStamp(end)}`,
+    recur: 'RRULE:FREQ=DAILY'
+  });
+  try { q.set('ctz', Intl.DateTimeFormat().resolvedOptions().timeZone); } catch (e) { /* floating time */ }
+  return `https://calendar.google.com/calendar/render?${q.toString()}`;
+}
+function onPlanClick(e) {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const time = ($('#reminderTime') || {}).value || profile.reminderTime || DEFAULT_REMINDER;
+  if (b.dataset.act === 'calIcs') {
+    download('healthy-living-reminder.ics', reminderICS(time), 'text/calendar');
+    meta.calendarReminder = time; saveMeta();
+    toast(`Daily reminder at ${minToTime(timeToMin(time))} ready to add`);
+  } else if (b.dataset.act === 'calGoogle') {
+    window.open(googleCalendarURL(time), '_blank', 'noopener');
+    meta.calendarReminder = time; saveMeta();
+  }
+}
+function onPlanChange(e) {
+  if (e.target.id !== 'reminderTime' || !e.target.value) return;
+  // Also drives the in-app "you haven't logged today" banner.
+  profile.reminderTime = e.target.value;
+  saveProfile();
+  toast(`Reminder time set to ${minToTime(timeToMin(e.target.value))}`);
 }
 
 // ---------- Settings, export, import ----------
@@ -1098,7 +1224,7 @@ function toCSV() {
     const total = Object.values(c).reduce((a, b) => a + (Number(b) || 0), 0);
     const veg = isVegDay(profile, k);
     rows.push([k, L.weightKg != null ? round1(L.weightKg) : '', L.water, L.activityType, L.activityMin, L.steps, L.sleepHours,
-      L.sleepQuality, L.mood, L.energy, L.stressLevel, L.mindfulMin, L.connected ? 1 : 0, L.goodThing, L.habit ? 1 : 0,
+      L.sleepQuality, L.mood, L.energy, L.stressLevel, L.mindfulMin, L.connected === true ? 1 : (L.connected === false ? 0 : ''), L.goodThing, L.habit ? 1 : 0,
       veg === null ? '' : (veg ? 1 : 0), total || '', m.m1, m.m2, m.m3, m.m4, c.m1, c.m2, c.m3, c.m4, fd.m1, fd.m2, fd.m3, fd.m4, L.mealNote, L.notes].map(csvCell).join(','));
   });
   return rows.join('\n');
@@ -1158,7 +1284,7 @@ function renderSettings() {
       <p class="muted small">Deletes your answers and every entry on this device. Download a backup first if you might want it.</p>
       <button class="btn danger" data-act="reset">Delete all my data</button>
     </div>
-    <p class="muted small" style="text-align:center">Healthy Living v1.1. Not medical advice.</p>`;
+    <p class="muted small" style="text-align:center">Healthy Living v1.2. Not medical advice.</p>`;
 }
 
 function onSettingsClick(e) {
@@ -1235,6 +1361,7 @@ app.addEventListener('input', (e) => {
 app.addEventListener('change', (e) => {
   if (e.target.id === 'restoreFile') return onRestoreFile(e);
   if (currentTab === 'today') onTodayChange(e);
+  else if (currentTab === 'plan') onPlanChange(e);
 });
 app.addEventListener('click', (e) => {
   const b = e.target.closest('button');
@@ -1242,6 +1369,7 @@ app.addEventListener('click', (e) => {
   if (!currentTab) return onQuestionnaireClick(e);
   if (currentTab === 'today') return onTodayClick(e);
   if (currentTab === 'settings') return onSettingsClick(e);
+  if (currentTab === 'plan') return onPlanClick(e);
   if (currentTab === 'progress' && b && b.dataset.range) {
     progressRange = Number(b.dataset.range);
     renderProgress();
