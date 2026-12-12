@@ -724,6 +724,7 @@ function renderToday() {
       </div>
       ${k === t && logStreak > 0 ? `<p class="streak">&#128293; ${logStreak}-day logging streak${hasEntry(t) ? '' : '. Log today to keep it going.'}</p>` : ''}
     </div>
+    ${inCatchUp ? '' : voiceCardHTML()}
     ${inCatchUp ? `
     <div class="card catchup">
       <h2>Quick fill for yesterday</h2>
@@ -895,6 +896,7 @@ function onTodayClick(e) {
     return;
   }
   if (b.dataset.act === 'backupNow') { saveBackup(); return; }
+  if (b.dataset.act === 'voice') { openVoice(); return; }
   if (b.dataset.act === 'catchUp') { catchUp = true; viewDate = addDays(todayKey(), -1); renderToday(); window.scrollTo(0, 0); return; }
   if (b.dataset.act === 'skipCatchUp') { meta.skipCatchUp = addDays(todayKey(), -1); saveMeta(); renderToday(); return; }
   if (b.dataset.act === 'catchUpDone') {
@@ -936,6 +938,323 @@ function onTodayClick(e) {
   renderToday();
   if (!b.dataset.act || !b.dataset.act.endsWith('Day')) window.scrollTo(0, y);
 }
+
+// ---------- Voice: tell the app about your day ----------
+// Same approach as Kids Planner and Daily Voice: the phone's own speech recognition writes the words,
+// voice-parse.js reads them with simple rules on this device, and nothing is saved until you check it.
+const MIC = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.59a6 6 0 0 0 5-5.91Z"/></svg>';
+const VOICE_EXAMPLE = 'I slept 7 hours. For breakfast I had 2 idlis with sambar, lunch was rice and dal. I walked 30 minutes, drank 8 glasses of water and felt good.';
+let rec = null, recOn = false, recErr = false, voiceDraft = null;
+
+const VFIELDS = [
+  ['sleepHours', 'Hours slept', 'num', { step: 0.5, min: 0, max: 16 }],
+  ['sleepQuality', 'Sleep quality', 'scale', ['poor', 'great']],
+  ['water', 'Glasses of water', 'num', { step: 1, min: 0, max: 30 }],
+  ['activityType', 'Activity', 'activity'],
+  ['activityMin', 'Activity minutes', 'num', { step: 5, min: 0, max: 600 }],
+  ['steps', 'Steps', 'num', { step: 100, min: 0, max: 100000 }],
+  ['mindfulMin', 'Mindful minutes', 'num', { step: 5, min: 0, max: 300 }],
+  ['mood', 'Mood', 'scale', ['low', 'great']],
+  ['energy', 'Energy', 'scale', ['drained', 'full']],
+  ['stressLevel', 'Stress', 'scale', ['calm', 'very stressed']],
+  ['connected', 'Connected with someone', 'yesno'],
+  ['weightKg', 'Weight', 'weight'],
+  ['goodThing', 'One good thing', 'text'],
+  ['mealNote', 'Food note', 'text']
+];
+
+function voiceCardHTML() {
+  return `<div class="card voicecard">
+      <div><h2>Tell me about your day</h2>
+        <p class="muted small">Tap and talk: what you ate, how long you slept, water, exercise, how you feel. You check everything before it's saved.</p></div>
+      <button class="btn" data-act="voice">${MIC} Say it</button>
+    </div>`;
+}
+
+function openVoice() {
+  closeVoice();
+  const d = document.createElement('div');
+  d.className = 'modal';
+  d.id = 'voiceDlg';
+  d.setAttribute('role', 'dialog');
+  d.setAttribute('aria-modal', 'true');
+  d.setAttribute('aria-labelledby', 'vtitle');
+  d.innerHTML = '<div class="sheet" id="vsheet"></div>';
+  document.body.appendChild(d);
+  document.body.classList.add('modal-open');
+  d.addEventListener('click', onVoiceClick);
+  d.addEventListener('input', onVoiceInput);
+  d.addEventListener('change', onVoiceInput);
+  voiceListenView('');
+  startRec();
+}
+
+function closeVoice() {
+  stopRec(true);
+  const d = $('#voiceDlg');
+  if (d) d.remove();
+  document.body.classList.remove('modal-open');
+  voiceDraft = null;
+}
+
+function voiceListenView(text) {
+  $('#vsheet').innerHTML = `
+    <h2 id="vtitle">Tell me about your day</h2>
+    <p class="muted small">For example: &ldquo;${esc(VOICE_EXAMPLE)}&rdquo;</p>
+    <div class="vstat" id="vstat" role="status" aria-live="polite"></div>
+    <textarea id="vtext" class="vtext" rows="5" aria-label="What you said" placeholder="Your words show up here. You can also type, or tap the mic on your keyboard.">${esc(text)}</textarea>
+    <div class="row wrap">
+      <button class="btn secondary" id="vbtn" data-act="vlisten">${MIC} Listen</button>
+      <button class="btn" data-act="vread">Next: check it</button>
+      <button class="btn secondary" data-act="vclose">Cancel</button>
+    </div>`;
+  setVoiceUI();
+}
+
+function vStatus(t, warn) {
+  const s = $('#vstat');
+  if (s) { s.textContent = t; s.classList.toggle('warn', !!warn); }
+}
+function setVoiceUI() {
+  const b = $('#vbtn');
+  if (!b) return;
+  b.dataset.act = recOn ? 'vstop' : 'vlisten';
+  b.innerHTML = recOn ? '<span class="recdot"></span> Stop' : `${MIC} ${($('#vtext') || {}).value ? 'Listen again' : 'Listen'}`;
+  b.classList.toggle('live', recOn);
+}
+
+function startRec() {
+  const ta = $('#vtext');
+  if (!ta) return;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { vStatus('Voice is not built into this browser. Tap the box, then tap the mic on your keyboard and talk.', true); ta.focus(); return; }
+  stopRec(true);
+  const r = new SR();
+  rec = r; recErr = false;
+  r.lang = navigator.language || 'en-US';
+  r.interimResults = true; r.continuous = true; r.maxAlternatives = 1;
+  const before = ta.value.trim();
+  r.onresult = (ev) => {
+    const parts = [];
+    for (let i = 0; i < ev.results.length; i++) {
+      const t = ev.results[i][0].transcript.trim();
+      if (!t) continue;
+      // Safari can repeat the words so far in each new result: keep the longer one.
+      const last = parts[parts.length - 1];
+      if (last && t.toLowerCase().startsWith(last.toLowerCase())) parts[parts.length - 1] = t; else parts.push(t);
+    }
+    if (rec === r) ta.value = (before ? before + ' ' : '') + parts.join(' ');
+  };
+  r.onerror = (ev) => {
+    if (rec !== r) return;
+    recErr = true;
+    const c = ev.error;
+    vStatus(c === 'not-allowed' || c === 'service-not-allowed'
+      ? 'The microphone is blocked for this app. Tap the box and use the mic on your keyboard instead, or allow the microphone in your browser settings.'
+      : c === 'no-speech' ? 'I didn\'t hear anything. Tap Listen again.'
+        : c === 'aborted' ? '' : `Voice stopped (${c}). Tap Listen again, or type.`, c !== 'aborted');
+  };
+  r.onend = () => {
+    if (rec !== r) return;
+    rec = null; recOn = false; setVoiceUI();
+    if (recErr) return;
+    const v = ta.value.trim();
+    if (v && v !== before) readVoice();
+    else if (!v) vStatus('I didn\'t hear anything. Tap Listen again.', true);
+    else vStatus('');
+  };
+  try {
+    r.start(); recOn = true;
+    vStatus('Listening… talk about your day. Tap Stop when you\'re done.');
+    setVoiceUI();
+  } catch (e) {
+    rec = null; recOn = false;
+    vStatus('Voice could not start. Tap the box and use the mic on your keyboard.', true);
+    ta.focus();
+  }
+}
+
+// stop() lets the last words arrive (then onend shows the check screen); abort() throws them away.
+function stopRec(abort) {
+  if (!rec) return;
+  const r = rec;
+  if (abort) { rec = null; recOn = false; }
+  try { abort ? r.abort() : r.stop(); } catch (e) { /* already stopped */ }
+}
+
+function readVoice() {
+  const ta = $('#vtext');
+  const txt = ta ? ta.value.trim() : '';
+  if (!txt) { vStatus('Say or type something first.', true); return; }
+  stopRec(true);
+  const r = HLVoice.parse(txt, { isFood: (t) => estimateMeal(t, customFoods).items.length > 0, units: profile.units });
+  const t = todayKey();
+  const day = r.yesterday && viewDate === t ? addDays(t, -1) : viewDate;
+  const slotIds = mealSlots(profile).map(s => s[0]);
+  const existing = getLog(day).food || {};
+  const food = {};
+  const fields = Object.assign({}, r.fields);
+  const notes = [];
+  r.meals.forEach(m => {
+    const slot = HLVoice.slotFor(m.meal, slotIds, Object.assign({}, existing, food));
+    if (slot) food[slot] = food[slot] ? food[slot] + ', ' + m.text : m.text;
+    else notes.push((m.meal ? m.meal[0].toUpperCase() + m.meal.slice(1) + ': ' : '') + m.text);
+  });
+  if (notes.length) fields.mealNote = [fields.mealNote].concat(notes).filter(Boolean).join('; ');
+  if (fields.weightKg != null && profile.units === 'us') fields.weightKg = Math.round(fields.weightKg / KG_PER_LB * 10) / 10;
+  voiceDraft = { heard: txt, day, fields, food, unused: r.unused, use: {}, keepNotes: true, yesterday: r.yesterday };
+  Object.keys(fields).forEach(k => { voiceDraft.use[k] = true; });
+  Object.keys(food).forEach(s => { voiceDraft.use['food.' + s] = true; });
+  voiceReviewView();
+}
+
+function nowText(key, L) {
+  const v = L[key];
+  if (v == null || v === '') return '';
+  if (key === 'connected') return v ? 'Yes' : 'Not yet';
+  if (key === 'activityType') return (OPT.exerciseTypes.concat([['other', 'Other']]).find(o => o[0] === v) || [v, v])[1];
+  if (key === 'weightKg') return profile.units === 'us' ? round1(v / KG_PER_LB) + ' lb' : round1(v) + ' kg';
+  return String(v);
+}
+
+function voiceInput(key, kind, opts, v) {
+  const val = v == null ? '' : v;
+  if (kind === 'num') return `<input type="number" inputmode="decimal" data-vf="${key}" value="${esc(val)}" step="${opts.step}" min="${opts.min}" max="${opts.max}">`;
+  if (kind === 'weight') return `<input type="number" inputmode="decimal" step="0.1" data-vf="${key}" value="${esc(val)}" placeholder="${profile.units === 'us' ? 'lb' : 'kg'}">`;
+  if (kind === 'text') return `<input type="text" data-vf="${key}" value="${esc(val)}">`;
+  if (kind === 'scale') return `<select data-vf="${key}">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${val === n ? 'selected' : ''}>${n}${n === 1 ? ' ' + opts[0] : n === 5 ? ' ' + opts[1] : ''}</option>`).join('')}</select>`;
+  if (kind === 'yesno') return `<select data-vf="${key}"><option value="yes" ${val === true ? 'selected' : ''}>Yes</option><option value="no" ${val === false ? 'selected' : ''}>Not yet</option></select>`;
+  if (kind === 'activity') return `<select data-vf="${key}">${OPT.exerciseTypes.concat([['other', 'Other']]).map(([o, l]) => `<option value="${o}" ${val === o ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  return '';
+}
+
+function voiceReviewView() {
+  const d = voiceDraft, L = getLog(d.day), t = todayKey();
+  const slots = mealSlots(profile);
+  const days = [viewDate, addDays(viewDate, -1)];
+  if (!days.includes(d.day)) days.unshift(d.day);
+  const rows = [];
+  slots.forEach(([s, lbl]) => {
+    if (!(s in d.food)) return;
+    const key = 'food.' + s, cur = (L.food || {})[s];
+    const est = estimateMeal(d.food[s], customFoods);
+    rows.push(`<div class="vrow">
+        <label class="vuse"><input type="checkbox" data-vuse="${key}" ${d.use[key] ? 'checked' : ''}> ${esc(lbl)}</label>
+        <textarea rows="2" data-vf="${key}">${esc(d.food[s])}</textarea>
+        <div class="muted small" id="vest-${s}">${est.total ? `&asymp; ${est.total.toLocaleString()} kcal` : 'No calorie estimate yet. You can add it on Today.'}${cur ? ` &middot; adds to &ldquo;${esc(cur)}&rdquo;` : ''}</div>
+      </div>`);
+  });
+  VFIELDS.forEach(([key, lbl, kind, opts]) => {
+    if (!(key in d.fields)) return;
+    const now = key === 'mealNote' ? '' : nowText(key, L);
+    const shown = d.fields[key];
+    const replaces = now && nowText(key, Object.assign({}, L, { [key]: key === 'weightKg' && profile.units === 'us' ? shown * KG_PER_LB : shown })) !== now
+      ? `<div class="muted small">Replaces ${esc(now)}</div>` : '';
+    const adds = key === 'mealNote' && L.mealNote ? `<div class="muted small">Adds to &ldquo;${esc(L.mealNote)}&rdquo;</div>` : '';
+    rows.push(`<div class="vrow ${kind === 'text' ? '' : 'inline'}">
+        <div><label class="vuse"><input type="checkbox" data-vuse="${key}" ${d.use[key] ? 'checked' : ''}> ${esc(lbl)}${key === 'weightKg' ? ` (${profile.units === 'us' ? 'lb' : 'kg'})` : ''}</label>${kind === 'text' ? '' : replaces}</div>
+        ${voiceInput(key, kind, opts, shown)}
+        ${kind === 'text' ? replaces + adds : ''}
+      </div>`);
+  });
+  $('#vsheet').innerHTML = `
+    <h2 id="vtitle">Check and save</h2>
+    <p class="muted small heard">Heard: &ldquo;${esc(d.heard)}&rdquo;</p>
+    <label class="field"><span>Save to</span>
+      <select id="vday">${days.map(k => `<option value="${k}" ${k === d.day ? 'selected' : ''}>${esc(prettyDate(k))}${k >= addDays(t, -1) ? ', ' + esc(parseKey(k).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })) : ''}</option>`).join('')}</select></label>
+    ${d.yesterday && d.day !== viewDate ? '<p class="muted small">You said &ldquo;yesterday&rdquo;, so this goes to yesterday. Change it above if that\'s wrong.</p>' : ''}
+    ${rows.length ? `<p class="muted small">Untick anything that's wrong, or fix it here.</p>${rows.join('')}`
+      : `<div class="banner warn">I couldn't pick out meals, sleep, water or exercise in that. Try something like &ldquo;${esc(VOICE_EXAMPLE)}&rdquo;</div>`}
+    ${d.unused.length && rows.length ? `<p class="muted small">Not used: ${d.unused.map(u => `&ldquo;${esc(u)}&rdquo;`).join(', ')}</p>` : ''}
+    <label class="vuse keep"><input type="checkbox" id="vkeep" ${d.keepNotes ? 'checked' : ''}> Also keep what I said in Notes</label>
+    <div class="row wrap">
+      <button class="btn" data-act="vsave">Save to log</button>
+      <button class="btn secondary" data-act="vback">Back: add more</button>
+      <button class="btn secondary" data-act="vclose">Cancel</button>
+    </div>`;
+}
+
+// Read the check screen back into the draft.
+function collectVoice() {
+  const d = voiceDraft;
+  if (!d) return;
+  document.querySelectorAll('#vsheet [data-vuse]').forEach(c => { d.use[c.dataset.vuse] = c.checked; });
+  document.querySelectorAll('#vsheet [data-vf]').forEach(el => {
+    const key = el.dataset.vf;
+    if (key.startsWith('food.')) { d.food[key.slice(5)] = el.value; return; }
+    const kind = (VFIELDS.find(f => f[0] === key) || [])[2];
+    let v = el.value;
+    if (kind === 'yesno') v = v === 'yes';
+    else if (kind === 'num' || kind === 'scale' || kind === 'weight') v = v === '' ? '' : Number(v);
+    d.fields[key] = v;
+  });
+  const keep = $('#vkeep');
+  if (keep) d.keepNotes = keep.checked;
+  const day = $('#vday');
+  if (day) d.day = day.value;
+}
+
+function saveVoice() {
+  collectVoice();
+  const d = voiceDraft, k = d.day, L = getLog(k);
+  const patch = {};
+  let count = 0;
+  Object.entries(d.fields).forEach(([key, v]) => {
+    if (!d.use[key] || v === '' || v == null) return;
+    count++;
+    if (key === 'weightKg') patch.weightKg = profile.units === 'us' ? v * KG_PER_LB : v;
+    else if (key === 'mealNote') patch.mealNote = L.mealNote && !L.mealNote.includes(v) ? L.mealNote + '; ' + v : v;
+    else if (key === 'goodThing') patch.goodThing = String(v).trim();
+    else patch[key] = v;
+  });
+  const food = Object.assign({}, L.food || {});
+  const slotsUsed = [];
+  Object.entries(d.food).forEach(([s, text]) => {
+    text = String(text || '').trim();
+    if (!d.use['food.' + s] || !text) return;
+    count++;
+    food[s] = food[s] && food[s].trim() ? (food[s].includes(text) ? food[s] : food[s].trim() + ', ' + text) : text;
+    slotsUsed.push(s);
+  });
+  if (slotsUsed.length) patch.food = food;
+  if (d.keepNotes) patch.notes = L.notes ? L.notes + '\n' + d.heard : d.heard;
+  if (!count && !d.keepNotes) { toast('Nothing ticked to save'); return; }
+  setLog(k, patch);
+  viewDate = k;
+  slotsUsed.forEach(s => applyEstimate(k, s));
+  closeVoice();
+  if (currentTab === 'today') renderToday(); else showTab('today');
+  window.scrollTo(0, 0);
+  toast(count ? `Saved ${count} ${count === 1 ? 'item' : 'items'} from what you said` : 'Saved your words in Notes');
+}
+
+function onVoiceClick(e) {
+  if (e.target.id === 'voiceDlg') { closeVoice(); return; }
+  const b = e.target.closest('button');
+  if (!b) return;
+  switch (b.dataset.act) {
+    case 'vlisten': startRec(); break;
+    case 'vstop': stopRec(false); break;
+    case 'vread': readVoice(); break;
+    case 'vback': collectVoice(); { const txt = voiceDraft.heard; voiceDraft = null; voiceListenView(txt); startRec(); } break;
+    case 'vsave': saveVoice(); break;
+    case 'vclose': closeVoice(); break;
+  }
+}
+
+function onVoiceInput(e) {
+  const el = e.target;
+  if (el.id === 'vday' && e.type === 'change') { collectVoice(); voiceReviewView(); return; }
+  if (el.id === 'vtext') { setVoiceUI(); return; }
+  const key = el.dataset && el.dataset.vf;
+  if (key && key.startsWith('food.')) {
+    const s = key.slice(5), box = $('#vest-' + s);
+    const est = estimateMeal(el.value, customFoods);
+    if (box) box.innerHTML = est.total ? `&asymp; ${est.total.toLocaleString()} kcal` : 'No calorie estimate yet. You can add it on Today.';
+  }
+}
+
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#voiceDlg')) closeVoice(); });
 
 // ---------- Progress ----------
 function series(field, days, transform) {
@@ -1284,7 +1603,7 @@ function renderSettings() {
       <p class="muted small">Deletes your answers and every entry on this device. Download a backup first if you might want it.</p>
       <button class="btn danger" data-act="reset">Delete all my data</button>
     </div>
-    <p class="muted small" style="text-align:center">Healthy Living v1.2. Not medical advice.</p>`;
+    <p class="muted small" style="text-align:center">Healthy Living v1.3. Not medical advice.</p>`;
 }
 
 function onSettingsClick(e) {

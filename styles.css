@@ -242,3 +242,41 @@ input.kcal { width: 96px; flex: 0 0 96px; padding: 7px 10px; }
 .hint { margin: 6px 0 0; }
 .streak { margin: 8px 0 0; text-align: center; font-size: .9rem; color: var(--muted); }
 .card.catchup { border: 2px solid var(--brand); }
+
+/* v1.3: voice entry */
+.card.voicecard { display: flex; align-items: center; justify-content: space-between; gap: 14px; border: 1px solid var(--brand); background: var(--brand-soft); }
+.card.voicecard h2 { margin: 0 0 4px; }
+.card.voicecard p { margin: 0; }
+.card.voicecard .btn, .modal .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+body.modal-open { overflow: hidden; }
+.modal {
+  position: fixed; inset: 0; z-index: 30;
+  background: rgba(0, 0, 0, .45);
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.modal .sheet {
+  background: var(--card); color: var(--text);
+  width: 100%; max-width: 560px; max-height: 92vh; overflow-y: auto;
+  border-radius: 18px 18px 0 0;
+  padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+}
+@media (min-width: 640px) { .modal { align-items: center; } .modal .sheet { border-radius: 18px; } }
+.modal h2 { margin: 0 0 6px; font-size: 1.15rem; }
+.vtext { width: 100%; margin: 8px 0 12px; font-size: 1rem; }
+.vstat { min-height: 1.3em; font-size: .9rem; color: var(--brand); margin-top: 6px; }
+.vstat.warn { color: var(--warn); }
+.vstat:empty { min-height: 0; }
+.heard { font-style: italic; }
+.vrow { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.vrow:last-of-type { border-bottom: 0; }
+.vrow input[type="number"], .vrow input[type="text"], .vrow select, .vrow textarea { width: 100%; margin-top: 6px; }
+.vuse { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: .95rem; }
+.vuse input { width: 20px; height: 20px; accent-color: var(--brand); margin: 0; }
+.vuse.keep { font-weight: 400; margin: 12px 0; }
+#vbtn.live { background: var(--bad); color: #fff; }
+.recdot { width: 10px; height: 10px; border-radius: 50%; background: #fff; display: inline-block; animation: recpulse 1s infinite; }
+@keyframes recpulse { 50% { opacity: .3; } }
+@media (max-width: 380px) { .card.voicecard { flex-direction: column; align-items: stretch; } }
+.vrow.inline { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.vrow.inline > input, .vrow.inline > select { width: 46%; flex: 0 0 46%; margin-top: 0; }
+.vrow.inline .muted { margin: 2px 0 0 28px; }
