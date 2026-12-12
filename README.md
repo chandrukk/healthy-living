@@ -10,6 +10,7 @@ A personal healthy living app for phone and laptop. It starts with a short quest
 | --- | --- |
 | Questionnaire | 7 short screens: about you, goals, activity, food (including veg and non-veg days), sleep, mind and well-being, health notes |
 | My plan | Daily calories (Mifflin-St Jeor), water, workout days and minutes, steps, sleep, mindful minutes, one habit a week picked from your answers, and a daily reminder you add to your phone's calendar |
+| Voice | **Tell me about your day**: tap Say it and talk ("I slept 7 hours, had 2 idlis with sambar for breakfast, walked 30 minutes, drank 8 glasses of water, felt good"). The app fills in meals, sleep, water, activity, steps, mindful minutes, mood, energy, stress, connection, weight and one good thing, then shows a **Check and save** screen where you untick or fix anything before it goes in. Say "yesterday" and it goes to yesterday |
 | Today | Logging streak, a quick catch-up when you missed yesterday, quick-add bar (water, meal, mindful minutes, habit), meals typed in plain words with calorie estimates, water, activity, steps, sleep, mood, energy, stress, mindful minutes, connection, one good thing, weight, notes |
 | Progress | 7 and 30 day stats, streaks, and charts for weight, sleep, mood, energy, stress, calories and activity |
 | Settings | Export CSV for analysis, backup and restore (to move devices), units (US or metric), update answers, delete data |
@@ -36,9 +37,15 @@ Then open http://localhost:8000.
 
 - `index.html`: page shell and tab bar
 - `app.js`: questionnaire, plan engine, daily log, charts, export
+- `voice-parse.js`: reads a spoken recap of the day into log fields with simple rules (same approach as Kids Planner)
+- `tests/voice-parse.test.js`: parser checks, run with `node tests/voice-parse.test.js`
 - `foods.js`: food table (about 180 Indian and Western foods) and the calorie estimator
 - `styles.css`: phone-first layout with a laptop sidebar, light and dark mode
 - `sw.js`, `manifest.webmanifest`, `icons/`: installable app and offline support
+
+## Voice entry and privacy
+
+Voice uses the browser's built-in speech recognition (the same one the keyboard mic uses; on iPhone that's Apple's, on Android and Chrome it's Google's). The words are then read on your phone by `voice-parse.js`, with no AI service and no server. If your browser has no speech recognition, tap the box and use the mic on your keyboard instead. Nothing is saved until you tap **Save to log**, and what you said is also kept in Notes unless you untick it.
 
 ## Insights notebook (data science)
 
