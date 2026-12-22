@@ -5,6 +5,8 @@
   --muted: #5d6f66;
   --line: #dfe7e3;
   --brand: #2f855a;
+  --brand-fill: #2f855a; /* behind white text */
+  --bad-fill: #c53030;
   --brand-soft: #e3f3ea;
   --accent: #3182ce;
   --warn: #c05621;
@@ -20,6 +22,7 @@
     --muted: #9db1a6;
     --line: #2b3832;
     --brand: #48bb78;
+    --brand-fill: #2f7d55;
     --brand-soft: #1f3a2b;
     --accent: #63b3ed;
     --warn: #f6ad55;
@@ -41,7 +44,7 @@ body {
 
 .topbar {
   position: sticky; top: 0; z-index: 5;
-  background: var(--brand);
+  background: var(--brand-fill);
   color: #fff;
   padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
 }
@@ -80,6 +83,8 @@ input[type=text], input[type=number], input[type=time], textarea, select {
   color: var(--text);
 }
 textarea { min-height: 70px; resize: vertical; }
+input[aria-invalid=true] { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
+[tabindex="-1"]:focus { outline: none; }
 input:focus, textarea:focus, select:focus { outline: 2px solid var(--brand); outline-offset: 1px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -92,16 +97,16 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--brand); out
   color: var(--text);
   cursor: pointer;
 }
-.chip.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.chip.on { background: var(--brand-fill); border-color: var(--brand-fill); color: #fff; }
 .chip.good.on { background: #2f855a; border-color: #2f855a; }
-.chip.ok.on { background: #b7791f; border-color: #b7791f; }
+.chip.ok.on { background: #975a16; border-color: #975a16; }
 .chip.heavy.on { background: #c53030; border-color: #c53030; }
 
 .btn {
   font: inherit; font-weight: 600;
   border: 0; border-radius: 10px;
   padding: 11px 18px;
-  background: var(--brand); color: #fff;
+  background: var(--brand-fill); color: #fff;
   cursor: pointer;
 }
 .btn.secondary { background: var(--brand-soft); color: var(--text); }
@@ -198,7 +203,8 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--brand); out
   transform: translateX(-50%);
   background: #1c2b24; color: #fff;
   padding: 10px 16px; border-radius: 10px;
-  font-size: .9rem; z-index: 20;
+  font-size: .9rem; z-index: 40; /* above the voice window */
+  border: 1px solid rgba(255, 255, 255, .25);
   max-width: 90vw;
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -218,14 +224,14 @@ input.kcal { width: 96px; flex: 0 0 96px; padding: 7px 10px; }
   background: var(--bg); padding: 6px 0 10px; margin: -4px 0 6px;
 }
 .qbtn {
-  font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text);
+  position: relative; font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text);
   border-radius: 12px; padding: 8px 4px; cursor: pointer; box-shadow: var(--shadow);
   display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 52px;
 }
 .qbtn span { font-weight: 700; font-size: .95rem; }
 .qbtn small { color: var(--muted); font-size: .72rem; white-space: nowrap; }
-.qbtn.on { background: var(--brand); border-color: var(--brand); color: #fff; }
-.qbtn.on small { color: #e6f4ea; }
+.qbtn.on { background: var(--brand-fill); border-color: var(--brand-fill); color: #fff; }
+.qbtn.on small { color: #fff; }
 .qbtn:active { transform: scale(.97); }
 
 .meal { padding: 4px 0 12px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
@@ -234,7 +240,7 @@ input.kcal { width: 96px; flex: 0 0 96px; padding: 7px 10px; }
 .estimate { margin: 0 0 8px; font-size: .92rem; }
 .estimate:empty { display: none; }
 .estimate .unknown { margin-top: 6px; color: var(--warn); }
-.estimate .unknown .chip { padding: 4px 10px; font-size: .8rem; margin-left: 6px; }
+.estimate .unknown .chip { padding: 6px 12px; min-height: 36px; font-size: .8rem; margin-left: 6px; }
 .banner.row { gap: 10px; }
 .banner .btn { padding: 8px 14px; }
 
@@ -273,7 +279,7 @@ body.modal-open { overflow: hidden; }
 .vuse { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: .95rem; }
 .vuse input { width: 20px; height: 20px; accent-color: var(--brand); margin: 0; }
 .vuse.keep { font-weight: 400; margin: 12px 0; }
-#vbtn.live { background: var(--bad); color: #fff; }
+#vbtn.live { background: var(--bad-fill); color: #fff; }
 .recdot { width: 10px; height: 10px; border-radius: 50%; background: #fff; display: inline-block; animation: recpulse 1s infinite; }
 @keyframes recpulse { 50% { opacity: .3; } }
 @media (max-width: 380px) { .card.voicecard { flex-direction: column; align-items: stretch; } }

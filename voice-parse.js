@@ -29,11 +29,22 @@
     const out = [];
     let run = null;
     const flush = () => {
-      if (run) { out.push(String(run.total + run.cur)); run = null; }
+      if (run) { out.push(run.clock ? run.cur + ':' + String(run.mins).padStart(2, '0') : String(run.total + run.cur)); run = null; }
     };
     toks.forEach(t => {
       if (NUMW.includes(t)) {
+        const small = run && !run.total && run.cur >= 1 && run.cur <= 12 && !run.tens;
+        if (small && ((t in TENS && TENS[t] < 60) || (t in ONES && ONES[t] >= 10)) && /^(at|around|by|to|till|until|from|about)$/.test(out[out.length - 1] || '')) {
+          run.clock = true; run.mins = t in TENS ? TENS[t] : ONES[t]; return; // "at eleven thirty"
+        }
+        if (run && run.clock) {
+          if (t in ONES && ONES[t] < 10 && run.mins % 10 === 0) { run.mins += ONES[t]; return; }
+          flush();
+        }
+        if (small && t in TENS) { run.cur = run.cur * 100; } // "one eighty" pounds
+        else if (run && t in ONES && run.cur % 100 && !(run.cur % 10 === 0 && run.cur % 100 >= 20 && ONES[t] < 10)) flush(); // "seven eight hours"
         run = run || { total: 0, cur: 0 };
+        if (t in TENS) run.tens = true;
         if (t in ONES) run.cur += ONES[t];
         else if (t in TENS) run.cur += TENS[t];
         else if (t === 'hundred') run.cur = (run.cur || 1) * 100;
@@ -51,21 +62,33 @@
     s = s.replace(/(\d),(\d{3})\b/g, '$1$2');
     s = s.replace(/\bno one\b/g, 'nobody').replace(/\bsome one\b/g, 'someone');
     s = s.replace(/\b(\d+)\s*k\b(?=\s*steps)/g, (m, n) => String(n * 1000));
+    // "45-minute walk", "7-hour sleep"
+    s = s.replace(/([a-z0-9])-(?=(?:minutes?|mins?|hours?|hrs?|miles?|kms?|steps?|glass)\b)/g, '$1 ');
     s = s.replace(/\s+/g, ' ');
+    // "8 thousand 500 steps", "2 hundred grams"
+    s = s.replace(/\b(\d+(?:\.\d+)?) thousand(?: (\d{3})\b)?/g, (m, n, r) => String(Math.round(n * 1000) + Number(r || 0)));
+    s = s.replace(/\b(\d+) hundred\b/g, (m, n) => String(n * 100));
     s = wordsToDigits(s);
-    s = s.replace(/\b(\d+) (thousand)\b/g, (m, n) => String(n * 1000));
+    s = s.replace(/\b(\d+) ?(?:out of|\/) ?10\b/g, (m, n) => Math.min(5, Math.max(1, Math.round(n / 2))) + ' out of 5');
     s = s.replace(/\b(an?|1) hours? and a half\b/g, '90 minutes');
     s = s.replace(/\bhalf (an )?hour\b/g, '30 minutes');
     s = s.replace(/\b(\d+) and (a )?half\b/g, '$1.5');
     s = s.replace(/\b(\d+) (and )?(a )?quarter\b/g, '$1.25');
     s = s.replace(/\b(\d+)\.5 (an )?hours?\b/g, '$1.5 hours');
     s = s.replace(/\b(an|a) (hour|glass|bottle|liter|litre|cup)\b/g, '1 $2');
-    s = s.replace(/\bhalf (?:a )?(mile|km|kilometer|kilometre)\b/g, '0.5 $1');
+    s = s.replace(/\bhalf (?:an? |1 )?(mile|km|kilometer|kilometre|liter|litre|glass|bottle|cup)\b/g, '0.5 $1');
     s = s.replace(/\b(?:an|a) (mile|km|kilometer|kilometre)\b/g, '1 $1');
     s = s.replace(/\ba couple (of )?/g, '2 ');
     // "another glass", "another 2 glasses" -> "1 more glass", "2 more glasses"
     s = s.replace(/\banother (?:(\d+(?:\.\d+)?) )?(?=(?:glass|bottle|cup|tumbler|liter|litre|ml|ounce|oz)(?:e?s)?\b)/g, (m, n) => (n || 1) + ' more ');
     s = s.replace(/\b(\d+)\s*(hrs?|h)\b/g, '$1 hours').replace(/\b(\d+)\s*(mins?|m)\b/g, '$1 minutes');
+    s = s.replace(/\b(\d+) hours? and (?:a )?half\b/g, '$1.5 hours');
+    // "breakfast at 8:30 am": the time is not needed
+    s = s.replace(/\b(breakfast|brunch|lunch|dinner|supper|snacks?|tiffin) (?:at|around) (?:around |about )?\d{1,2}(?::\d{2})?(?: ?(?:am|pm)\b)?(?![\d:])/g, '$1');
+    // "6 hours 30 minutes" is one length of time, unless the minutes belong to the next thing ("7 hours 30 minutes walk")
+    s = s.replace(/\b(\d+) hours?,? (?:and )?(\d+) minutes?\b(?! ?(?:of |a )?(?:walk|run|jog|yoga|work|gym|swim|medit|exerc|cycl|bik|stretch|pray|cardio|strength|badminton|tennis|home|session|brisk|nap|breath|dance|zumba))/g,
+      (m, h, min) => (h * 60 + Number(min)) + ' minutes');
+    s = s.replace(/\b(\d+(?:\.\d+)?) (hour|minute)\b/g, '$1 $2s');
     s = s.replace(/\bo'?\s?clock\b/g, '');
     s = s.replace(/(\d)\s*(pm|am)\b/g, '$1 $2');
     s = s.replace(/\b(\d{1,2})\.(\d{2})\b(?= ?(am|pm))/g, '$1:$2');
@@ -79,8 +102,9 @@
     'cycled|biked|felt|feel|feeling|was|am|meditated|prayed|called|talked|spoke|chatted|met|visited|weighed|weigh|my weight|' +
     'stressed|tired|exhausted|steps|today|yesterday|overall|mood|energy|the good thing|best part|highlight|grateful|thankful|' +
     'had|ate|eaten|have|got|i|we|my|it|skipped|missed|a walk|a run|a jog|a swim|a workout|a nap|water|yoga|gym|\\d+ hours|\\d+ minutes';
-  const STARTER = new RegExp('^(?:(?:and|then|also|but|so|after that|later|plus)\\s+)*(?:' + CUE + '|for|at|in|during)\\b');
-  const MEAL_PRE = '(?:(?:i|we) )?(?:(?:just|also|then|had|ate|have|eat|eating|having|skipped|missed|skip|no|for|at|during|my|the|a|light|late|heavy|big|quick|small|early) )*';
+  const DRINK_START = '\\d+ (?:cups?|glass(?:es)?|mugs?|cans?|bottles?) (?:of )?(?:hot |cold |iced |black |green |masala |filter |orange |apple |fresh )?(?:coffee|tea|chai|juice|milk|wine|beer|soda|coke|lassi|buttermilk|smoothie)';
+  const STARTER = new RegExp('^(?:(?:and|then|also|but|so|after that|later|plus)\\s+)*(?:' + CUE + '|' + DRINK_START + '|for|at|in|during)\\b');
+  const MEAL_PRE = '(?:(?:i|we) )?(?:(?:a (?:good|great|nice|healthy|huge|delicious|proper|decent)|just|also|then|had|ate|have|eat|eating|having|skipped|missed|skip|no|for|at|during|my|the|a|light|late|heavy|big|quick|small|early) )*';
   const STARTER_MEAL = new RegExp('^(?:(?:and|then|also|but|so|after that|later|plus)\\s+)*' + MEAL_PRE + MEAL_RE.source);
   const MEAL_ONLY = new RegExp('^(?:(?:and|then|also|but|so|after that|later|plus)\\s+)*(?:for |at |during |in |my )?(?:the )?' + MEAL_RE.source + '(?: time)?$');
 
@@ -114,7 +138,8 @@
           out.push({ text: p, wantsMore: true });
           return;
         }
-        if (!prev || STARTER.test(p) || STARTER_MEAL.test(p)) out.push({ text: p, wantsMore: false });
+        const mind = /^(?:(?:and|then|also|plus)\s+)*(?:meditation|breathing|prayer|journaling) (?:for )?\d+ (?:hours|minutes)\b/.test(p) && / minutes?\b/.test(prev ? prev.text : '');
+        if (!prev || mind || STARTER.test(p) || STARTER_MEAL.test(p)) out.push({ text: p, wantsMore: false });
         else prev.text += ' ' + p;
       });
       out.forEach(o => pieces.push(o.text.trim()));
@@ -161,8 +186,8 @@
       if (bed) { f._bed = clockMin(bed[1], bed[2], bed[3], true); hit = f._bed != null; }
       if (wake) { f._wake = clockMin(wake[1], wake[2], wake[3], false); hit = hit || f._wake != null; }
     }
-    if (hours != null && hours > 0 && hours <= 16) { f.sleepHours = Math.round(hours * 2) / 2; hit = true; }
-    if (/\b(didn't|did not|couldn't|could not|not) (sleep|slept) (well|good|great)|\b(slept|sleep|sleeping) (badly|poorly|bad|terribly|horribly|not well|not so well|so so)\b|\b(bad|poor|broken|restless|disturbed) (sleep|night)\b|\btossed\b|\bkept waking\b/.test(c)) {
+    if (hours != null && hours > 0 && hours <= 16) { f.sleepHours = Math.round(hours * 4) / 4; hit = true; }
+    if (/\b(?:not|never|didn't|did not|couldn't|could not|wasn't|don't)\b(?: \w+){0,3}? (?:well|good|great|deeply|soundly)\b/.test(c) || /\b(didn't|did not|couldn't|could not|not) (sleep|slept) (well|good|great)|\b(slept|sleep|sleeping) (badly|poorly|bad|terribly|horribly|not well|not so well|so so)\b|\b(bad|poor|broken|restless|disturbed) (sleep|night)\b|\btossed\b|\bkept waking\b/.test(c)) {
       f.sleepQuality = /terribl|horribl|awful/.test(c) ? 1 : 2; hit = true;
     } else if (/\bslept (ok|okay|alright|fine|average)\b|\b(ok|okay) (sleep|night)\b/.test(c)) { f.sleepQuality = 3; hit = true; }
     else if (/\b(slept|sleep) (really |very |so )?(well|good|great|soundly|deeply|like a baby|amazing)\b|\b(good|great|deep|sound|solid|restful) (sleep|night)\b/.test(c)) {
@@ -179,20 +204,27 @@
     const waterSaid = /\bwater\b/.test(c);
     if (!waterSaid && !/\b(glass|glasses)\b/.test(c)) return false;
     if (!waterSaid && OTHER_DRINKS.test(c)) return false;
-    let g = null, m;
-    if ((m = c.match(/\b(\d+(?:\.\d+)?) ?(glass(?:es)?|cups?|tumblers?)\b/))) g = num(m[1]);
-    else if ((m = c.match(/\b(\d+(?:\.\d+)?) ?(bottles?)\b/))) g = num(m[1]) * 2;
-    else if ((m = c.match(/\b(\d+(?:\.\d+)?) ?(liters?|litres?|l)\b/))) g = num(m[1]) * 1000 / GLASS_ML;
-    else if ((m = c.match(/\b(\d+) ?(ml|milliliters?|millilitres?)\b/))) g = num(m[1]) / GLASS_ML;
-    else if ((m = c.match(/\b(\d+) ?(ounces?|oz)\b/))) g = num(m[1]) * 29.5735 / GLASS_ML;
+    // Add up every amount in the sentence, leaving out other drinks ("2 cups of tea and 3 glasses of water").
+    const perUnit = (u) => /^(glass|cup|tumbler)/.test(u) ? 1 : /^bottle/.test(u) ? 2 : /^(ml|mill)/.test(u) ? 1 / GLASS_ML
+      : /^o/.test(u) ? 29.5735 / GLASS_ML : 1000 / GLASS_ML;
+    let g = null;
+    c.replace(/\b(\d+(?:\.\d+)?) ?(glass(?:es)?|cups?|tumblers?|bottles?|lit(?:er|re)s?|l|ml|millilit(?:er|re)s?|ounces?|oz)\b(?! (?:glass|cup|bottle))(?: of)?(?: (\w+))?/g, (m, n, u, what) => {
+      if (what && OTHER_DRINKS.test(what)) return m;
+      g = (g || 0) + num(n) * perUnit(u);
+      // "3 glasses in the morning and 4 in the evening"
+      const rest = c.slice(c.indexOf(m) + m.length).match(/\band (\d+)(?= (?:in|at|during|after|before|with)\b)/);
+      if (rest) g += num(rest[1]) * perUnit(u);
+      return m;
+    });
     if (g == null || !waterSaid && !/glass/.test(c)) return false;
     g = Math.round(g);
-    if (g < 0 || g > 30) return false;
+    if (g < 0 || (f.water || 0) + g > 40) return false;
     if (more) {
       // "6 glasses, then 2 more" is a total of 8; "2 more" alone adds to what is already logged.
       if (f.water == null) adds.water = true;
       f.water = (f.water || 0) + g;
-    } else { f.water = g; delete adds.water; }
+    } else if (f.water != null && !adds.water && !/\b(total|altogether|in all|overall)\b/.test(c)) f.water += g; // said in parts
+    else { f.water = g; delete adds.water; }
     return true;
   }
 
@@ -228,7 +260,9 @@
   function readActivity(c, acts) {
     if (/\b(meditat\w*|pray\w*|breathing|pranayama)\b/.test(c) && !/\byoga\b/.test(c)) return false;
     if (/\b(slept|sleep|nap)\b/.test(c)) return false;
-    if (/\b(didn't|did not|no|skipped|missed)\b(?: \w+){0,2} (walk|workout|exercise|gym|run|yoga)/.test(c)) return false;
+    if (/\b(didn't|did not|couldn't|could not|wasn't able|haven't|no|skipped|missed)\b(?: \w+){0,4}? (walk|work ?out|exercise|gym|run|jog|yoga|swim|cycle|bike|play)/.test(c)) return false;
+    // "ran out of milk", "ran errands", "running late": not exercise
+    c = c.replace(/\b(ran|run|running) (?:some |a few |an? |the |my )?(out|errands?|into|late|low|away|fever|temperature|bath|meeting|dishwasher|laundry|behind)\b/g, ' ');
     const a = ACTS.find(([, re]) => re.test(c));
     if (!a) return false;
     if (a[0] === 'walking' && /\bwalked (to|into|over|in|out|around the (office|house|kitchen))\b/.test(c) && minutesIn(c) == null && !distanceIn(c) && !/steps/.test(c)) return false;
@@ -246,7 +280,7 @@
   }
 
   function readSteps(c, f) {
-    const m = c.match(/\b(\d{3,6}) ?steps\b/);
+    const m = c.match(/\b(\d{3,6}) ?steps\b/) || c.match(/\bsteps?(?: count)?(?: (?:was|were|is|are|today|of|about|around|total|at))* (\d{3,6})\b/);
     if (!m) return false;
     f.steps = num(m[1]);
     return true;
@@ -263,6 +297,9 @@
   }
 
   function readWeight(c, f, units) {
+    if (/\bweight ?(training|lifting|session|machine)/.test(c)) return false;
+    // "my weight went from 182 to 180": the last one is today's
+    c = c.replace(/\bfrom \d{2,3}(?:\.\d)?(?: ?(?:pounds?|lbs?|kilos?|kgs?))? to (?=\d)/, '');
     const m = c.match(/\b(?:weigh(?:ed|t|ing|s)?|scale (?:said|showed|says)|i'm|i am)\b(?: \w+){0,3}? (\d{2,3}(?:\.\d)?) ?(pounds?|lbs?|kilos?|kilograms?|kgs?)?\b/);
     if (!m || (!/weigh|scale/.test(c) && !m[2])) return false;
     const n = num(m[1]);
@@ -286,14 +323,23 @@
     'friends?|family|cousins?|uncle|aunt|aunty|grand\\w*|neighbou?rs?|colleagues?|coworkers?|team|someone|him|her|them|boss|partner|in-?laws)';
   function readConnected(c, f) {
     if (/\b(didn't|did not|haven't|have not|no time to) (talk|speak|call|meet|see|connect)\w*\b|\b(talked|spoke) to nobody\b|\bdidn't see anyone\b|\bfelt (lonely|isolated|alone)\b/.test(c)) { f.connected = false; return true; }
-    if (new RegExp('\\b(called|phoned|facetimed|video called|visited|texted|messaged|saw|met|met up with|hung out with|caught up with|spent time with|played with|talked (?:to|with)|spoke (?:to|with)|chatted (?:to|with)|had (?:lunch|dinner|coffee|breakfast) with|(?:walk|walked|went out|out|dinner|lunch|time|movie|game) with) ' + PEOPLE + '\\b').test(c) ||
-        /\b(family time|time with family|video call|phone call) with\b|\bcalled (my |a )?\w+/.test(c) && /\bcalled\b/.test(c) && !/\bcalled (it|off)\b/.test(c)) {
+    if (new RegExp('\\b(called|phoned|facetimed|video called|visited|texted|messaged|saw|met|met up with|hung out with|caught up with|spent time with|played with|talked (?:to|with)|spoke (?:to|with)|chatted (?:to|with)|had (?:lunch|dinner|coffee|breakfast) with|(?:walk|walked|went out|out|dinner|lunch|breakfast|coffee|tea|chai|drinks|time|movie|game) with) ' + PEOPLE + '\\b').test(c) ||
+        /\b(family time|time with family|video call|phone call) with\b|\bcalled (my |a )?\w+/.test(c) && /\bcalled\b/.test(c) && !/\bcalled (?:my |a |the )?(it|the|an?|off|out|for|back|up|in|customer|tech|support|bank|doctor|doctors|dentist|office|insurance|plumber|electrician|landlord|uber|taxi|cab|company|store|school|clinic|hospital|work)\b/.test(c)) {
       f.connected = true; return true;
     }
     return false;
   }
 
+  const NOT = "\\b(?:not|never|hardly|wasn't|isn't|weren't|don't|didn't|doesn't|haven't|hasn't)\\b(?: (?!but|just|only)\\w+){0,3}? ";
+  const NOT_GOOD = new RegExp(NOT + '(?:good|great|well|happy|nice|best|amazing|fantastic|wonderful|excellent|awesome|positive|productive|cheerful|super)\\b');
+  const NOT_BAD = new RegExp(NOT + '(?:bad|sad|down|low|upset|terrible|awful|horrible|unhappy|depressed|lonely|angry)\\b');
+  const NOT_TIRED = new RegExp(NOT + '(?:tired|exhausted|sleepy|drained|sluggish)\\b');
+  const NOT_FRESH = new RegExp(NOT + '(?:energetic|energized|energised|refreshed|active|fresh|(?:any |much |a lot of |lots of )?energy)\\b');
+  const NOT_CALM = new RegExp(NOT + '(?:relaxed|calm|peaceful)\\b');
+  const NOT_STRESSED = new RegExp(NOT + '(?:stressed|stressful|anxious|tense|worried)\\b');
   function scaleFromWords(c) {
+    if (NOT_GOOD.test(c)) return 2;
+    if (NOT_BAD.test(c)) return 3;
     if (/\bnot (bad|too bad)\b/.test(c)) return 3;
     if (/\bnot (good|great|well|happy|so good|that good|so great)\b/.test(c)) return 2;
     if (/\b(terrible|awful|horrible|miserable|depressed|hopeless|worst)\b/.test(c)) return 1;
@@ -306,21 +352,30 @@
   function readMood(c, f) {
     let hit = false, m;
     if ((m = c.match(/\bmood (?:was |is |of |at )?(?:a )?([1-5])\b/))) { f.mood = num(m[1]); hit = true; }
-    else if (/\b(felt|feel|feeling|mood|day|today|it was a|had a|i was|i am|i'm|overall)\b/.test(c) && !/\b(slept|sleep)\b/.test(c)) {
-      const words = c.replace(/\b(energy|energetic|tired|exhausted|stress\w*|relaxed|calm)\b.*$/, '');
+    else if ((m = c.match(/\b(?:feel|felt|feeling|day was|day is)(?: \w+){0,2}? ([1-5]) (?:out of|on) 5\b/))) { f.mood = num(m[1]); hit = true; }
+    else if (/\b(felt|feel|feeling|mood|day|today|it was a|had a|i was|i am|i'm|overall)\b|^(?:it was )?not (?:too |so |that )?bad$/.test(c) && !/\b(slept|sleep)\b/.test(c) && !MEAL_RE.test(c)) {
+      // Leave out the words about energy and stress, so "tired but happy" still reads as happy.
+      const words = c
+        .replace(/\b(?:(?:not|no|low|high|good|great|bad|little|full of|lots of|much|any) )*energy(?: level)?(?: (?:was|is|were))?(?: (?:very|really|pretty|so|a bit))?(?: (?:low|high|good|great|bad|ok|okay|fine|\d))?\b/g, ' ')
+        .replace(/\b(?:(?:low|high|no|less|more) )?stress(?: level)?(?: (?:was|is))?(?: (?:low|high|bad|\d))?\b/g, ' ')
+        .replace(/\b(?:not (?:\w+ )?)?(?:energetic|tired|exhausted|stress(?:ed|ful)|relaxed|calm)\b/g, ' ');
       const v = scaleFromWords(words);
       if (v != null && !/\b(lunch|dinner|breakfast|food|meal) was\b/.test(c)) { f.mood = v; hit = true; }
     }
-    if ((m = c.match(/\benergy (?:was |is |level (?:was |is )?)?(?:a )?([1-5])\b/))) { f.energy = num(m[1]); hit = true; }
+    if (NOT_TIRED.test(c)) { f.energy = 4; hit = true; }
+    else if (NOT_FRESH.test(c)) { f.energy = 2; hit = true; }
+    else if ((m = c.match(/\benergy (?:was |is |level (?:was |is )?)?(?:a )?([1-5])\b/))) { f.energy = num(m[1]); hit = true; }
     else if (/\b(exhausted|drained|wiped out|burnt out|burned out|no energy|dead tired|very tired|really tired|so tired)\b/.test(c)) { f.energy = 1; hit = true; }
     else if (/\b(tired|sleepy|sluggish|low energy|lethargic|fatigued|energy was low)\b/.test(c)) { f.energy = 2; hit = true; }
     else if (/\b(full of energy|very energetic|super energetic|lots of energy|high energy|energy was high)\b/.test(c)) { f.energy = 5; hit = true; }
     else if (/\b(energetic|energized|energised|refreshed|active|fresh)\b/.test(c) && !/\b(fresh (juice|fruit|salad|bread))\b/.test(c)) { f.energy = 4; hit = true; }
-    if ((m = c.match(/\bstress (?:was |is |level (?:was |is )?)?(?:a )?([1-5])\b/))) { f.stressLevel = num(m[1]); hit = true; }
+    if (NOT_CALM.test(c)) { f.stressLevel = 4; hit = true; }
+    else if ((m = c.match(/\bstress (?:was |is |level (?:was |is )?)?(?:a )?([1-5])\b/))) { f.stressLevel = num(m[1]); hit = true; }
     else if (/\b(no stress|stress free|stress-free|not stressed|very relaxed|very calm|totally relaxed)\b/.test(c)) { f.stressLevel = 1; hit = true; }
+    else if (NOT_STRESSED.test(c) || /\b(less stressed|low stress|stress (?:level )?(?:was|is) low)\b/.test(c)) { f.stressLevel = 2; hit = true; }
     else if (/\b(very|really|super|so|extremely|too) (stressed|stressful|anxious|tense)\b|\b(overwhelmed|panicked|lot of stress|lot of pressure)\b/.test(c)) { f.stressLevel = 5; hit = true; }
     else if (/\b(a bit|a little|little|slightly|somewhat|kind of|bit) (stressed|stressful|anxious|tense|worried)\b/.test(c)) { f.stressLevel = 3; hit = true; }
-    else if (/\b(stressed|stressful|anxious|tense|worried|pressure|hectic)\b/.test(c)) { f.stressLevel = 4; hit = true; }
+    else if (/\b(stressed|stressful|anxious|tense|worried|pressure|hectic|high stress|stress (?:level )?(?:was|is) high)\b/.test(c)) { f.stressLevel = 4; hit = true; }
     else if (/\b(relaxed|calm|peaceful|chill|chilled|relaxing)\b/.test(c)) { f.stressLevel = 2; hit = true; }
     return hit;
   }
@@ -328,16 +383,23 @@
   // What was eaten, with the meal words and "I had" taken out.
   function foodText(c) {
     return c
+      .replace(/\bat (?:around |about )?\d{1,2}(?::\d{2})?(?: ?(?:am|pm))?\b|\b\d{1,2}(?::\d{2})? ?(?:am|pm)\b/g, ' ')
+      .replace(/\bfor (?:dessert|starters?)\b/g, ' ')
       .replace(/\b(today|this morning|tonight|this evening|this afternoon|yesterday|in the (?:morning|evening|afternoon))\b/g, ' ')
-      .replace(new RegExp('\\b(?:for |at |during |in |my )?(?:the |a |an )?(?:light |late |heavy |big |quick |small |early |simple )?' + MEAL_RE.source + '(?: time)?(?: of)?\\b', 'g'), ' ')
+      .replace(new RegExp('\\b(?:for |at |during |in |my )?(?:the |a |an )?(?:light |late |heavy |big |quick |small |early |simple |good |great |nice |healthy |huge |delicious |proper |decent )?' + MEAL_RE.source + '(?: time)?(?: of)?\\b', 'g'), ' ')
       .replace(/^\s*(?:(?:and|then|also|but|so|after that|later|plus)\s+)*/, '')
-      .replace(/^\s*(?:i|we)?\s*(?:just |only |also |then )?(?:had|ate|have|eaten|got|grabbed|made|cooked|was|were|is|consisted of|included)\b/, '')
+      .replace(/^\s*(?:i|we)?\s*(?:just |only |also |then )?(?:had|ate|have|eaten|drank|drink|got|grabbed|made|cooked|was|were|is|consisted of|included)\b/, '')
       .replace(/^\s*(?:i|we)\s+(?:just |only |also )?(?:had|ate|have|eaten|got|grabbed)\b/, '')
       .replace(/^\s*(?:was|is|:)\s*/, '')
       .replace(/\b(today|this morning|tonight|this evening|this afternoon|yesterday)\b/g, ' ')
       .replace(/\s+/g, ' ').replace(/^[\s,:-]+|[\s,:-]+$/g, '')
       .replace(/(?:\s+(?:and|then|also|but|so|plus))+$/, '').trim();
   }
+
+  // "Breakfast was good" says nothing about the food.
+  const ADJ_ONLY = /^(?:(?:really|very|pretty|so|quite|too|a|an|the|was|is|and|bit) )*(?:good|great|nice|healthy|ok|okay|fine|heavy|light|big|small|huge|delicious|tasty|yummy|late|early|bad|decent|simple|quick)$/;
+  const JUST_WATER = /^(?:some |more |enough |plenty of |a lot of |lots of |the |my )*water$/; // no amount, so nothing to log
+  const DRINK_ONLY = /^(?:(?:and|then|also|plus)\s+)*(?:\d+(?:\.\d+)? )?(?:cups?|glass(?:es)?|mugs?|cans?|bottles?|pegs?)(?: of)? (.+)$/;
 
   function parse(text, ctx) {
     ctx = ctx || {};
@@ -359,6 +421,11 @@
         const min = minutesIn(c);
         if (min > 0 && min <= 600) { lastAct.min = min; prevAct = false; return; }
       }
+      // "walked 20 minutes in the morning and 30 minutes in the evening"
+      if (prevAct && lastAct && lastAct.min != null && /^(?:and|then|plus) (?:another )?\d+(?:\.\d+)? (?:hours?|minutes?) (?:more|again|in|at|after|before|during)\b/.test(c)) {
+        const min = lastAct.min + minutesIn(c);
+        if (min <= 600) { lastAct.min = min; return; }
+      }
       prev = c; prevSleep = false; prevAct = false;
       const mm = c.match(MEAL_RE);
       if (mm && /\b(skipped|no|missed|didn't have|did not have|didn't eat|did not eat)\b(?: \w+)? (breakfast|lunch|dinner)\b/.test(c)) {
@@ -371,6 +438,7 @@
         // "had lunch with my friend": that is time with someone, not food.
         const withWho = t.match(new RegExp('^(.*?)\\s*\\bwith ' + PEOPLE.replace(/^\(\?:my \|a \|an \|the \|our \|some \|with \|to \)\?/, '(?:my |a |an |the |our |some )?') + '\\b.*$'));
         if (withWho) { f.connected = true; t = withWho[1].trim(); }
+        if (ADJ_ONLY.test(t) || JUST_WATER.test(t)) t = '';
         if (t) {
           const meal = mealName(mm[1]);
           const prev = meals.find(x => x.meal === meal);
@@ -394,10 +462,10 @@
       hit = readConnected(c, f) || hit;
       if (!hit || !('goodThing' in f && c.includes(f.goodThing))) hit = readMood(c, f) || hit;
       if (!hit) {
-        const fm = c.match(/^(?:(?:and|then|also|plus)\s+)*(?:(?:i|we)\s+)?(?:just |also |then )?(?:had|ate|eaten|grabbed|have)\s+(.+)$/);
+        const fm = c.match(/^(?:(?:and|then|also|plus)\s+)*(?:(?:i|we)\s+)?(?:just |also |then )?(?:had|ate|eaten|grabbed|have|drank|drink)\s+(.+)$/) || c.match(DRINK_ONLY);
         if (fm) {
           const t = foodText(c);
-          if (t && isFood(t)) {
+          if (t && !JUST_WATER.test(t) && isFood(t)) {
             if (lastFood && lastFood.pending) {
               const same = meals.find(x => x.meal === lastFood.meal);
               if (same) { same.text += ', ' + t; lastFood = same; } else { lastFood = { meal: lastFood.meal, text: t }; meals.push(lastFood); }
@@ -412,7 +480,7 @@
     });
     if (f.sleepHours == null && f._bed != null && f._wake != null) {
       const h = ((f._wake - f._bed + 1440) % 1440) / 60;
-      if (h > 0 && h <= 16) f.sleepHours = Math.round(h * 2) / 2;
+      if (h > 0 && h <= 16) f.sleepHours = Math.round(h * 4) / 4;
     }
     delete f._bed; delete f._wake;
     const yesterday = /\byesterday\b/i.test(text) && !/\btoday\b/i.test(text);

@@ -77,6 +77,31 @@ check('I worked out for 30 minutes. I did yoga', { acts: [{ type: 'yoga', min: 3
 check('I walked 20 minutes in the morning and I walked 30 minutes at night', { acts: [{ type: 'walking', min: 20 }, { type: 'walking', min: 30 }] });
 
 // Meal boxes
+// v1.5: phrases found in the QA round
+const one = (list, make) => list.forEach(([t, v]) => check(t, make(v)));
+one([['not feeling great', 2], ["I wasn't very happy today", 2], ["I didn't feel well", 2], ['not bad', 3], ['I was tired but happy', 4], ['felt good but a bit tired', 4],
+  ['feeling 4 out of 5', 4], ['mood 8 out of 10', 4]], v => ({ fields: { mood: v } }));
+one([["I'm not tired", 4], ['I was tired but happy', 2], ['energy 7 out of 10', 4]], v => ({ fields: { energy: v } }));
+one([['I am not stressed', 1], ['I was not very stressed', 2], ['less stressed today', 2], ['stress was high', 4], ['not relaxed at all', 4]], v => ({ fields: { stressLevel: v } }));
+one([['slept 6 hours 30 minutes', 6.5], ['I slept 7 hours and a half', 7.5], ['7-hour sleep', 7], ['went to bed at eleven thirty and woke up at six thirty', 7],
+  ['slept seven eight hours', 8]], v => ({ fields: { sleepHours: v } }));
+check("I didn't sleep very well", { fields: { sleepQuality: 2 }, none: ['mood'] });
+one([['8 thousand steps', 8000], ['8 thousand 500 steps', 8500], ['my step count was 9200', 9200], ['steps 8500', 8500]], v => ({ fields: { steps: v } }));
+one([['drank 2 bottles of water and 3 glasses of water', 7], ['had 3 glasses in the morning and 4 in the evening of water', 7],
+  ['drank half a litre of water', 4 * 0.5], ['two cups of coffee and five glasses of water', 5], ['had 6 glasses of water in total', 6]], v => ({ fields: { water: v } }));
+one([['my weight is one eighty', 81.6], ['my weight went from 182 to 180', 81.6]], v => ({ fields: { weightKg: v } }));
+check('weight training for 60 minutes', { acts: [{ type: 'gym', min: 60 }], none: ['weightKg'] });
+one([['a 45-minute walk', [{ type: 'walking', min: 45 }]], ['walked for 1 hour and 20 minutes', [{ type: 'walking', min: 80 }]],
+  ['walked twenty minutes in the morning and thirty minutes in the evening', [{ type: 'walking', min: 50 }]],
+  ["I didn't go to the gym today", []], ["couldn't work out", []], ['I ran errands for 2 hours', []], ['I ran out of milk', []]], v => ({ acts: v }));
+check('did yoga for 30 minutes then meditation 10 minutes', { fields: { mindfulMin: 10 }, acts: [{ type: 'yoga', min: 30 }] });
+['called the bank', 'called off the meeting', 'called an uber'].forEach(t => check(t, { none: ['connected'] }));
+check('had coffee with a friend', { fields: { connected: true } });
+one([['I had idli for breakfast at 8:30 am', [{ meal: 'breakfast', text: 'idli' }]], ['for dinner at 7 I had rice and dal', [{ meal: 'dinner', text: 'rice and dal' }]],
+  ['I had chicken biryani for lunch and gulab jamun for dessert', [{ meal: 'lunch', text: 'chicken biryani and gulab jamun' }]],
+  ['I had a great breakfast', []], ['drank 3 cups of tea', [{ meal: '', text: '3 cups of tea' }]], ['I drank water', []]], v => ({ meals: v }));
+check('I had a great breakfast', { none: ['mood'] });
+
 const three = ['m1', 'm2', 'm3'], four = ['m1', 'm2', 'm3', 'm4'], two = ['m1', 'm2'];
 assert.deepStrictEqual([V.slotFor('breakfast', three), V.slotFor('lunch', three), V.slotFor('dinner', three), V.slotFor('snack', three)], ['m1', 'm2', 'm3', null]); n++;
 assert.strictEqual(V.slotFor('snack', four), 'm4'); n++;

@@ -40,9 +40,11 @@ Then open http://localhost:8000.
 - `voice-parse.js`: reads a spoken recap of the day into log fields with simple rules (same approach as Kids Planner)
 - `tests/voice-parse.test.js`: parser checks, run with `node tests/voice-parse.test.js`
 - `tests/foods.test.js`: calorie estimator checks, run with `node tests/foods.test.js`
-- `foods.js`: food table (about 180 Indian and Western foods) and the calorie estimator
+- `foods.js`: food table (about 220 Indian and Western foods) and the calorie estimator
 - `styles.css`: phone-first layout with a laptop sidebar, light and dark mode
-- `sw.js`, `manifest.webmanifest`, `icons/`: installable app and offline support
+- `sw.js`, `manifest.webmanifest`, `icons/`: installable app, offline support and updates
+
+**Releasing:** raise `APP_VERSION` in `app.js` and `VERSION` in `sw.js` together. Phones only pick up changes when `sw.js` changes.
 
 ## Voice entry and privacy
 
