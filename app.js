@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.5'; // keep in step with VERSION in sw.js
+const APP_VERSION = '1.6'; // keep in step with VERSION in sw.js
 
 // ---------- Storage ----------
 const KEY_PROFILE = 'hl.profile';
@@ -859,6 +859,8 @@ function renderToday() {
     ${showCatchUp ? `<div class="banner warn row between"><span>You didn't log yesterday. Fill in sleep, mood and water in about 30 seconds?</span>
       <span class="row"><button class="btn" data-act="catchUp">Fill in yesterday</button><button class="btn secondary" data-act="skipCatchUp">Skip</button></span></div>` : ''}
     ${showReminder ? '<div class="banner warn">Reminder: you haven\'t logged today yet. It takes under 2 minutes.</div>' : ''}
+    ${k === t && weekReady() ? `<div class="banner row between"><span>Your summary for ${esc(weekLabel(latestWeek()))} is ready.</span>
+      <span class="row"><button class="btn" data-act="seeWeek">See my week</button><button class="btn secondary" data-act="skipWeek">Not now</button></span></div>` : ''}
     ${backupDue() ? `<div class="banner warn row between"><span>Your entries live only on this phone. Save a backup so you can't lose them${meta.lastBackup ? ` (last one ${daysBetween(dateKey(new Date(meta.lastBackup)), t)} days ago)` : ''}.</span>
       <button class="btn" data-act="backupNow">Save backup</button></div>` : ''}
     ${lowMoodRun ? `<div class="banner warn">Your mood has been at 1 for three days. Be kind to yourself, and consider talking with someone you trust or your doctor. In the US you can call or text 988 any time.</div>` : ''}
@@ -1077,6 +1079,8 @@ function onTodayClick(e) {
   }
   if (b.dataset.act === 'backupNow') { saveBackup(); return; }
   if (b.dataset.act === 'voice') { openVoice(); return; }
+  if (b.dataset.act === 'seeWeek') { insightWeek = null; showTab('progress'); return; }
+  if (b.dataset.act === 'skipWeek') { markWeekSeen(); redraw(renderToday); return; }
   if (b.dataset.act === 'catchUp') { catchUp = true; viewDate = addDays(todayKey(), -1); renderToday(); window.scrollTo(0, 0); return; }
   if (b.dataset.act === 'skipCatchUp') { meta.skipCatchUp = addDays(todayKey(), -1); saveMeta(); redraw(renderToday); return; }
   if (b.dataset.act === 'catchUpDone') {
@@ -1604,6 +1608,60 @@ function avgFullDays(data) {
   return past.some(v => v != null) ? avg(past) : avg(data.map(d => d.v));
 }
 
+// ---------- Your week (HL-11) ----------
+let insightWeek = null; // first day of the week being shown; null = the latest finished one
+const latestWeek = () => HLInsights.lastFullWeek(todayKey());
+const firstLogKey = () => Object.keys(logs).filter(hasEntry).sort()[0];
+function weekLabel(start) {
+  const f = (k) => parseKey(k).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return `${f(start)} to ${f(addDays(start, 6))}`;
+}
+// On Today: a finished week that hasn't been looked at yet.
+function weekReady() {
+  const w = latestWeek();
+  return meta.seenWeek !== w && HLInsights.weekInsights(logs, profile, computePlan(profile), w).enough;
+}
+function markWeekSeen() {
+  if (meta.seenWeek === latestWeek()) return;
+  meta.seenWeek = latestWeek();
+  saveMeta();
+}
+
+function weekCardHTML(plan) {
+  const last = latestWeek(), first = firstLogKey();
+  if (!first || HLInsights.weekStart(first) > last) {
+    const ready = parseKey(addDays(last, 14)).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+    return `<div class="card week"><h2>Your week</h2>
+      <p class="muted" style="margin:0">Your first weekly summary will be here on ${esc(ready)}. Log at least 3 days before then.</p></div>`;
+  }
+  const w = insightWeek && insightWeek <= last ? insightWeek : last;
+  const r = HLInsights.weekInsights(logs, profile, plan, w);
+  const note = (t) => `<span class="muted small basis">${esc(t)}</span>`;
+  let body;
+  if (!r.enough) {
+    body = `<p class="muted">${r.logged ? `Only ${r.logged} day${r.logged === 1 ? '' : 's'} logged` : 'Nothing logged'} this week. A summary needs at least 3.</p>`;
+  } else {
+    body = `<p class="muted small">Based on ${r.logged} of 7 days logged.</p>
+      ${r.support ? '<div class="banner warn">Your mood was low this week. Please be kind to yourself, and consider talking with someone you trust or your doctor. In the US you can call or text 988 any time.</div>' : ''}
+      ${r.good.length ? `<h3>Going well</h3><ul class="insights">${r.good.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+      ${r.look ? `<h3>Worth a look</h3><p>${esc(r.look.text)} <b>${esc(r.look.tip)}</b></p>` : ''}
+      ${r.weight ? `<h3>Weight</h3><p>${esc(r.weight.text)} ${note(r.weight.basis)}</p>` : ''}
+      <h3>Patterns in your data</h3>
+      ${r.patterns.length ? `<ul class="insights">${r.patterns.map(p => `<li>${esc(p.text)} ${note(p.basis)}</li>`).join('')}</ul>
+        <p class="muted small">From up to 12 weeks of entries. These go together, but one may not cause the other.</p>`
+        : `<p class="muted">${r.testable ? 'Nothing stands out clearly yet. The app only shows a link when it is unlikely to be chance.'
+          : 'Not enough days to compare yet. Logging sleep, mood, energy and activity most days helps the app find what goes together for you.'}</p>`}`;
+  }
+  return `<div class="card week">
+      <div class="row between">
+        <button class="iconbtn" data-week="${addDays(w, -7)}" aria-label="Week before" ${w <= HLInsights.weekStart(first) ? 'disabled' : ''}>&#8249;</button>
+        <h2 style="margin:0;text-align:center">Your week<br><span class="muted small">${esc(weekLabel(w))}</span></h2>
+        <button class="iconbtn" data-week="${addDays(w, 7)}" aria-label="Week after" ${w >= last ? 'disabled' : ''}>&#8250;</button>
+      </div>
+      ${body}
+    </div>`;
+}
+
 function renderProgress() {
   $('#title').textContent = 'Progress';
   const p = profile, plan = computePlan(p), units = p.units, n = progressRange;
@@ -1637,8 +1695,10 @@ function renderProgress() {
   const wChange = w.length >= 2 ? w[w.length - 1].v - w[0].v : null;
   const wUnit = units === 'us' ? 'lb' : 'kg';
   const fmt1 = (v) => v == null ? '-' : round1(v);
+  markWeekSeen();
 
   app.innerHTML = `
+    ${weekCardHTML(plan)}
     <div class="card">
       <div class="row between">
         <h2 style="margin:0">Last ${n} days</h2>
@@ -1982,6 +2042,10 @@ app.addEventListener('click', (e) => {
   if (currentTab === 'today') return onTodayClick(e);
   if (currentTab === 'settings') return onSettingsClick(e);
   if (currentTab === 'plan') return onPlanClick(e);
+  if (currentTab === 'progress' && b && b.dataset.week) {
+    insightWeek = b.dataset.week;
+    redraw(renderProgress);
+  }
   if (currentTab === 'progress' && b && b.dataset.range) {
     progressRange = Number(b.dataset.range);
     redraw(renderProgress);
@@ -1992,6 +2056,7 @@ $('#tabbar').addEventListener('click', (e) => {
   if (!b) return;
   rollDay();
   if (b.dataset.tab === 'today') viewDate = todayKey();
+  insightWeek = null;
   showTab(b.dataset.tab);
 });
 

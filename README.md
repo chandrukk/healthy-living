@@ -12,6 +12,7 @@ A personal healthy living app for phone and laptop. It starts with a short quest
 | My plan | Daily calories (Mifflin-St Jeor), water, workout days and minutes, steps, sleep, mindful minutes (no calorie cuts for under-18s or anyone underweight), one habit a week picked from your answers, and a daily reminder you add to your phone's calendar |
 | Voice | **Tell me about your day**: tap Say it and talk ("I slept 7 hours, had 2 idlis with sambar for breakfast, walked 30 minutes, drank 8 glasses of water, felt good"). The app fills in meals, sleep, water, activity, steps, mindful minutes, mood, energy, stress, connection, weight and one good thing, then shows a **Check and save** screen where you untick or fix anything before it goes in. Say "yesterday" and it goes to yesterday. "2 more glasses" adds to what is logged |
 | Today | Logging streak, a quick catch-up when you missed yesterday, quick-add bar (water, meal, mindful minutes, habit), meals typed in plain words with calorie estimates, water, activity, steps, sleep, mood, energy, stress, mindful minutes, connection, one good thing, weight, notes |
+| Your week | A short summary of each finished week (Sunday to Saturday) at the top of Progress: what went well, one thing worth a look, your weight trend, and links in your own data such as mood after a good night. Today tells you when a new one is ready |
 | Progress | 7 and 30 day stats, streaks, and charts for weight, sleep, mood, energy, stress, calories, activity and steps |
 | Settings | Export CSV for analysis, backup and restore (to move devices), units (US or metric), update answers, delete data |
 
@@ -39,6 +40,8 @@ Then open http://localhost:8000.
 - `app.js`: questionnaire, plan engine, daily log, charts, export
 - `voice-parse.js`: reads a spoken recap of the day into log fields with simple rules (same approach as Kids Planner)
 - `tests/voice-parse.test.js`: parser checks, run with `node tests/voice-parse.test.js`
+- `insights.js`: the weekly summary, worked out on the device
+- `tests/insights.test.js`: its checks, run with `node tests/insights.test.js`
 - `tests/foods.test.js`: calorie estimator checks, run with `node tests/foods.test.js`
 - `foods.js`: food table (about 220 Indian and Western foods) and the calorie estimator
 - `styles.css`: phone-first layout with a laptop sidebar, light and dark mode
@@ -49,6 +52,12 @@ Then open http://localhost:8000.
 ## Voice entry and privacy
 
 Voice uses the browser's built-in speech recognition (the same one the keyboard mic uses; on iPhone that's Apple's, on Android and Chrome it's Google's). The words are then read on your phone by `voice-parse.js`, with no AI service and no server. If your browser has no speech recognition, tap the box and use the mic on your keyboard instead. Nothing is saved until you tap **Save to log**, and what you said is also kept in Notes unless you untick it.
+
+## How the weekly summary decides what to say
+
+- A week needs 3 logged days, and an average needs 4 days with a value.
+- Calories only use days with every main meal logged, so a half-logged day never looks like eating less.
+- A pattern compares days with and without something over up to 12 weeks. It needs 5 days on each side, a difference that matters, and a Welch's t-test at the 1% level. Links are not proof of cause.
 
 ## Insights notebook (data science)
 
