@@ -3,6 +3,8 @@
  */
 'use strict';
 
+const APP_VERSION = '1.5'; // keep in step with VERSION in sw.js
+
 // ---------- Storage ----------
 const KEY_PROFILE = 'hl.profile';
 const KEY_LOGS = 'hl.logs';
@@ -30,14 +32,43 @@ const store = {
 const KEY_FOODS = 'hl.foods';
 const KEY_META = 'hl.meta';
 
-let profile = store.get(KEY_PROFILE, null);
-let customFoods = store.get(KEY_FOODS, []);
-let meta = store.get(KEY_META, {});
+const KEY_DRAFT = 'hl.draft'; // a half-finished first questionnaire
+
+// Never trust the shape of what is stored or restored: one bad value must not blank the app.
+const isPlain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const asObject = (v) => (isPlain(v) ? v : {});
+const cleanLogs = (v) => Object.fromEntries(Object.entries(asObject(v)).filter(([k, L]) => /^\d{4}-\d{2}-\d{2}$/.test(k) && isPlain(L)));
+const validProfile = (p) => isPlain(p) && [p.age, p.heightCm, p.weightKg].every(n => Number(n) > 0);
+const cleanProfile = (p) => (validProfile(p) ? Object.assign({}, p, { units: p.units === 'metric' ? 'metric' : 'us' }) : null);
+const cleanFoods = (v) => (Array.isArray(v) ? v : []).filter(f => isPlain(f) && typeof f.name === 'string' && f.name.trim() && Number(f.kcal) > 0)
+  .map(f => {
+    // Foods saved before v1.5 could keep the amount in the name ("2 plates idiyappam").
+    const name = cleanFoodName(f.name);
+    return { name: name.length < f.name.trim().length ? name : f.name.trim(), kcal: Number(f.kcal) };
+  });
+
+let profile = cleanProfile(store.get(KEY_PROFILE, null));
+let customFoods = cleanFoods(store.get(KEY_FOODS, []));
+let meta = asObject(store.get(KEY_META, {}));
 const saveFoods = () => store.set(KEY_FOODS, customFoods);
 const saveMeta = () => store.set(KEY_META, meta);
-let logs = store.get(KEY_LOGS, {});
+let logs = {};
+let logsRaw = null, logsUnsaved = false;
 const saveProfile = () => store.set(KEY_PROFILE, profile);
-const saveLogs = () => store.set(KEY_LOGS, logs);
+function saveLogs() {
+  logsUnsaved = !store.set(KEY_LOGS, logs);
+  if (!logsUnsaved) logsRaw = localStorage.getItem(KEY_LOGS);
+}
+// The app can be open in two windows. Always start from what is stored, so one window never undoes the other.
+function syncLogs() {
+  if (logsUnsaved) return; // storage is full or blocked: what is in memory is newer
+  let raw = null;
+  try { raw = localStorage.getItem(KEY_LOGS); } catch (e) { return; }
+  if (raw === logsRaw) return;
+  logsRaw = raw;
+  logs = cleanLogs(store.get(KEY_LOGS, {}));
+}
+syncLogs();
 
 // ---------- Helpers ----------
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -101,6 +132,33 @@ function sleepHours(bed, wake) {
   if (diff <= 0) diff += 1440;
   return diff / 60;
 }
+// What each number may be. Anything else is a typing slip and is not saved.
+const LIMITS = {
+  sleepHours: [0, 24, 'Hours slept'], steps: [0, 100000, 'Steps'], water: [0, 40, 'Glasses of water'],
+  mindfulMin: [0, 600, 'Mindful minutes'], activityMin: [0, 600, 'Activity minutes'], kcal: [0, 5000, 'Calories'], weightKg: [30, 300, 'Weight']
+};
+const inLimits = (id, n) => !LIMITS[id] || (Number.isFinite(n) && n >= LIMITS[id][0] && n <= LIMITS[id][1]);
+function limitMsg(id) {
+  const [lo, hi, name] = LIMITS[id];
+  if (id === 'weightKg') return profile.units === 'us' ? 'Weight should be between 67 and 661 lb. Not saved.' : 'Weight should be between 30 and 300 kg. Not saved.';
+  return `${name} should be between ${lo} and ${hi.toLocaleString()}. Not saved.`;
+}
+
+// Draw a screen again without losing the scroll position or the button that keyboard focus was on.
+function redraw(render) {
+  const el = document.activeElement, y = window.scrollY;
+  let sel = '', i = 0;
+  if (el && el.tagName === 'BUTTON' && app.contains(el)) {
+    sel = 'button' + (el.id ? '#' + el.id : '') + [...el.attributes].filter(a => a.name.startsWith('data-')).map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join('');
+    i = [...app.querySelectorAll(sel)].indexOf(el);
+  }
+  render();
+  window.scrollTo(0, y);
+  if (!sel) return;
+  const all = app.querySelectorAll(sel), next = all[i] || all[0];
+  (next && !next.disabled ? next : $('#title')).focus({ preventScroll: true });
+}
+
 const round1 = (n) => Math.round(n * 10) / 10;
 
 // ---------- Units ----------
@@ -255,7 +313,7 @@ function validateScreen(i) {
     if (!f.optional && isEmpty(v)) return `Please answer: ${f.label}`;
     if (f.type === 'number' && !isEmpty(v)) {
       const n = Number(v);
-      if (Number.isNaN(n) || n < f.min || n > f.max) return `${f.label} should be between ${f.min} and ${f.max}.`;
+      if (!Number.isInteger(n) || n < f.min || n > f.max) return `${f.label} should be between ${f.min} and ${f.max}, in whole years.`;
     }
     if (f.type === 'height' && !isEmpty(v) && (v < 100 || v > 250)) return 'Please check your height.';
     if (f.type === 'weight' && !isEmpty(v) && (v < 30 || v > 300)) return `Please check: ${f.label}`;
@@ -300,11 +358,11 @@ function renderField(f) {
     }
     case 'chips':
       inner = `<div class="chips">${f.options.map(([val, lbl]) =>
-        `<button type="button" class="chip ${String(v) === String(val) ? 'on' : ''}" data-chip="${f.id}" data-val="${esc(val)}">${esc(lbl)}</button>`).join('')}</div>`;
+        `<button type="button" class="chip ${String(v) === String(val) ? 'on' : ''}" data-chip="${f.id}" data-val="${esc(val)}" aria-pressed="${String(v) === String(val)}">${esc(lbl)}</button>`).join('')}</div>`;
       break;
     case 'multi':
       inner = `<div class="chips">${f.options.map(([val, lbl]) =>
-        `<button type="button" class="chip ${(v || []).includes(val) ? 'on' : ''}" data-multi="${f.id}" data-val="${esc(val)}">${esc(lbl)}</button>`).join('')}</div>`;
+        `<button type="button" class="chip ${(v || []).includes(val) ? 'on' : ''}" data-multi="${f.id}" data-val="${esc(val)}" aria-pressed="${(v || []).includes(val)}">${esc(lbl)}</button>`).join('')}</div>`;
       break;
   }
   if (['text', 'number', 'time', 'weight'].includes(f.type) || (f.type === 'height' && !us)) {
@@ -324,7 +382,7 @@ function renderQuestionnaire() {
     <div class="card">
       <div class="progress-steps" aria-label="Step ${qStep + 1} of ${SCREENS.length}">${steps}</div>
       <div class="muted small">Step ${qStep + 1} of ${SCREENS.length}</div>
-      <h2>${esc(s.title)}</h2>
+      <h2 id="qtitle" tabindex="-1">${esc(s.title)}</h2>
       <p class="muted">${esc(s.intro)}</p>
       <form id="qform" novalidate>
         ${s.fields.map(renderField).join('')}
@@ -335,7 +393,21 @@ function renderQuestionnaire() {
         </div>
       </form>
     </div>`;
+}
+// A new step starts at the top; a tap or an error on the same step stays where you are.
+function showStep() {
+  renderQuestionnaire();
   window.scrollTo(0, 0);
+  $('#qtitle').focus({ preventScroll: true });
+}
+function redrawStep() {
+  redraw(renderQuestionnaire);
+  const err = $('#qform .error');
+  if (err) err.scrollIntoView({ block: 'nearest' });
+}
+// Keep a half-finished first questionnaire, so closing the app doesn't lose it.
+function saveDraft() {
+  if (!profile && draft) store.set(KEY_DRAFT, { draft, step: qStep });
 }
 
 function onQuestionnaireInput(e) {
@@ -356,6 +428,7 @@ function onQuestionnaireInput(e) {
     const n = t.value === '' ? '' : Number(t.value);
     draft[t.dataset.w] = n === '' ? '' : (draft.units === 'us' ? n * KG_PER_LB : n);
   }
+  saveDraft();
 }
 
 function onQuestionnaireClick(e) {
@@ -367,7 +440,8 @@ function onQuestionnaireClick(e) {
     if (f.options.length && typeof f.options[0][0] === 'number') val = Number(val);
     draft[f.id] = val;
     qError = '';
-    renderQuestionnaire();
+    saveDraft();
+    redrawStep();
   } else if (b.dataset.multi) {
     const f = SCREENS[qStep].fields.find(x => x.id === b.dataset.multi);
     const val = b.dataset.val;
@@ -379,18 +453,20 @@ function onQuestionnaireClick(e) {
       else if (f.exclusive) arr = arr.filter(x => x !== f.exclusive);
       if (f.max && arr.length >= f.max) {
         qError = `Pick up to ${f.max}. Tap one to remove it first.`;
-        renderQuestionnaire();
+        redrawStep();
         return;
       }
       arr.push(val);
     }
     draft[f.id] = arr;
     qError = '';
-    renderQuestionnaire();
+    saveDraft();
+    redrawStep();
   } else if (b.id === 'qback') {
     qError = '';
     qStep--;
-    renderQuestionnaire();
+    saveDraft();
+    showStep();
   } else if (b.id === 'qcancel') {
     draft = null;
     qError = '';
@@ -401,10 +477,11 @@ function onQuestionnaireClick(e) {
 function onQuestionnaireSubmit(e) {
   e.preventDefault();
   qError = validateScreen(qStep);
-  if (qError) { renderQuestionnaire(); return; }
+  if (qError) { redrawStep(); return; }
   if (qStep < SCREENS.length - 1) {
     qStep++;
-    renderQuestionnaire();
+    saveDraft();
+    showStep();
     return;
   }
   // A new weight typed here is today's weight; without this an older logged one would still win.
@@ -412,7 +489,9 @@ function onQuestionnaireSubmit(e) {
   if (isMinor(draft)) draft.targetKg = '';
   const startDate = profile && profile.startDate ? profile.startDate : todayKey();
   profile = Object.assign({}, draft, { startDate, updatedAt: new Date().toISOString() });
+  profile.name = String(profile.name || '').trim();
   saveProfile();
+  localStorage.removeItem(KEY_DRAFT);
   draft = null;
   qStep = 0;
   toast('Your plan is ready');
@@ -423,9 +502,16 @@ function startQuestionnaire() {
   draft = profile ? JSON.parse(JSON.stringify(profile)) : newDraft();
   if (profile) draft.weightKg = currentWeightKg(profile);
   qStep = 0;
+  if (!profile) {
+    const saved = asObject(store.get(KEY_DRAFT, {}));
+    if (isPlain(saved.draft)) {
+      Object.keys(draft).forEach(k => { if (typeof saved.draft[k] === typeof draft[k] || typeof saved.draft[k] === 'number') draft[k] = saved.draft[k]; });
+      qStep = Math.min(SCREENS.length - 1, Math.max(0, Math.floor(Number(saved.step)) || 0));
+    }
+  }
   qError = '';
   currentTab = null;
-  renderQuestionnaire();
+  showStep();
 }
 
 // ---------- Plan engine ----------
@@ -446,7 +532,7 @@ const HABITS = {
 const FREQ_HIGH = 2; // "More than half the days" or more
 
 function latestWeightKg() {
-  const keys = Object.keys(logs).filter(k => logs[k].weightKg != null && k <= todayKey()).sort();
+  const keys = Object.keys(logs).filter(k => inLimits('weightKg', Number(logs[k].weightKg)) && logs[k].weightKg != null && k <= todayKey()).sort();
   return keys.length ? Number(logs[keys[keys.length - 1]].weightKg) : null;
 }
 
@@ -541,33 +627,47 @@ function isVegDay(p, k) {
 const SUPPORT_MSG = 'You mentioned feeling down or losing interest on most days. That is worth talking about with your doctor or a counselor. ' +
   'If you ever feel you might harm yourself, in the US you can call or text 988 any time.';
 
-function mealSlots(p) {
-  if (p.mealsPerDay === '2') return [['m1', 'First meal'], ['m2', 'Second meal']];
-  const slots = [['m1', 'Breakfast'], ['m2', 'Lunch'], ['m3', 'Dinner']];
+// With a day's log, also list any other meal that holds something, so nothing counts without being visible.
+function mealSlots(p, L) {
+  const slots = p.mealsPerDay === '2' ? [['m1', 'First meal'], ['m2', 'Second meal']] : [['m1', 'Breakfast'], ['m2', 'Lunch'], ['m3', 'Dinner']];
   if (p.mealsPerDay === '3s') slots.push(['m4', 'Snacks']);
+  if (L) {
+    [['m3', 'Third meal'], ['m4', 'Snacks']].forEach(s => {
+      if (!slots.some(x => x[0] === s[0]) && ['food', 'kcal', 'meals'].some(f => L[f] && L[f][s[0]] != null)) slots.push(s);
+    });
+  }
   return slots;
 }
 
 // ---------- Tabs ----------
 let currentTab = null;
 let viewDate = todayKey();
+let lastSeenToday = viewDate;
+let swReg = null, updateReady = false, touched = false, holdUntil = 0; // see Updates, at the end
 let catchUp = false;
 let progressRange = 7;
 
 function showTab(tab) {
   currentTab = tab;
   $('#tabbar').hidden = false;
-  document.querySelectorAll('#tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  ({ today: renderToday, progress: renderProgress, plan: renderPlan, settings: renderSettings })[tab]();
+  document.querySelectorAll('#tabbar button').forEach(b => {
+    b.classList.toggle('active', b.dataset.tab === tab);
+    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  renderTab();
   window.scrollTo(0, 0);
+}
+function renderTab() {
+  ({ today: renderToday, progress: renderProgress, plan: renderPlan, settings: renderSettings })[currentTab]();
 }
 
 function getLog(k) {
   return logs[k] || {};
 }
 function setLog(k, patch) {
+  syncLogs();
   const cur = Object.assign({}, logs[k] || {}, patch);
-  Object.keys(cur).forEach(key => { if (cur[key] === '' || cur[key] == null) delete cur[key]; });
+  Object.keys(cur).forEach(key => { if (cur[key] == null || (typeof cur[key] === 'string' && !cur[key].trim())) delete cur[key]; });
   if (cur.meals && Object.keys(cur.meals).length === 0) delete cur.meals;
   ['kcal', 'food', 'kcalSrc'].forEach(f => { if (cur[f] && typeof cur[f] === 'object' && Object.keys(cur[f]).length === 0) delete cur[f]; });
   if (Object.keys(cur).length) logs[k] = cur; else delete logs[k];
@@ -679,24 +779,23 @@ function applyEstimate(k, slot) {
 }
 
 function addCustomFood(name) {
-  const clean = name.replace(/^\s*(\d+(\.\d+)?|a|an|one|two|three|half)\s*/i, '')
-    .replace(/^(g|gms?|grams?|kgs?|kilos?|oz|ounces?|lbs?|pounds?|ml|l|lit(er|re)s?)\s+(of\s+)?/i, '').trim();
+  const clean = cleanFoodName(name);
   const ans = prompt(`About how many calories in one serving of "${clean}"?\nThe app will remember it for next time.`, '');
   if (ans == null) return;
   const n = Number(String(ans).replace(/[^0-9.]/g, ''));
   if (!n || n <= 0 || n > 5000) { toast('Please enter a number of calories, like 250.'); return; }
   customFoods = customFoods.filter(f => f.name.toLowerCase() !== clean.toLowerCase()).concat([{ name: clean, kcal: Math.round(n) }]);
   saveFoods();
-  mealSlots(profile).forEach(([s]) => applyEstimate(viewDate, s));
+  mealSlots(profile, getLog(viewDate)).forEach(([s]) => applyEstimate(viewDate, s));
   toast(`Saved "${clean}" at ${Math.round(n)} kcal per serving`);
 }
 
 function quickBarHTML(plan, L) {
   return `
-    <button class="qbtn" data-act="waterPlus" aria-label="Add a glass of water"><span>&#128167; +1</span><small>${L.water || 0}/${plan.waterGlasses} water</small></button>
-    <button class="qbtn" data-act="quickMeal" aria-label="Log a meal"><span>&#127869; Meal</span><small>${Object.keys(L.food || {}).length} logged</small></button>
-    <button class="qbtn" data-act="mindPlus" aria-label="Add 5 mindful minutes"><span>&#129496; +5</span><small>${L.mindfulMin || 0}/${plan.mindfulMin} min</small></button>
-    <button class="qbtn ${L.habit ? 'on' : ''}" data-act="habit" aria-label="Weekly habit done"><span>${L.habit ? '&#10003;' : '&#9744;'} Habit</span><small>${L.habit ? 'done' : 'not yet'}</small></button>`;
+    <button class="qbtn" data-act="waterPlus"><i class="sr-only">Add a glass of water</i><span><b aria-hidden="true">&#128167;</b> +1</span><small>${L.water || 0}/${plan.waterGlasses} water</small></button>
+    <button class="qbtn" data-act="quickMeal"><i class="sr-only">Log a</i><span><b aria-hidden="true">&#127869;</b> Meal</span><small>${Object.keys(L.food || {}).length} logged</small></button>
+    <button class="qbtn" data-act="mindPlus"><i class="sr-only">Add mindful minutes</i><span><b aria-hidden="true">&#129496;</b> +5</span><small>${L.mindfulMin || 0}/${plan.mindfulMin} min</small></button>
+    <button class="qbtn ${L.habit ? 'on' : ''}" data-act="habit" aria-pressed="${!!L.habit}"><span><b aria-hidden="true">${L.habit ? '&#10003;' : '&#9744;'}</b> Habit</span><small>${L.habit ? 'done' : 'not yet'}</small></button>`;
 }
 
 function backupDue() {
@@ -712,6 +811,7 @@ function backupJSON() {
 
 // On phones, the share sheet lets you save the file to Files, iCloud or Google Drive, or email it to yourself.
 async function saveBackup() {
+  holdUpdate();
   const name = `healthy-living-backup-${todayKey()}.json`;
   const text = backupJSON();
   let done = false;
@@ -728,8 +828,7 @@ async function saveBackup() {
   meta.lastBackup = new Date().toISOString();
   saveMeta();
   toast('Backup saved');
-  if (currentTab === 'today') renderToday();
-  else if (currentTab === 'settings') renderSettings();
+  if (currentTab === 'today' || currentTab === 'settings') redraw(renderTab);
 }
 
 function renderToday() {
@@ -778,7 +877,7 @@ function renderToday() {
       <p class="muted small">Just the basics. Add more below if you remember.</p>
       <div class="grid2">
         <label class="field"><span>Hours slept</span>
-          <input type="number" inputmode="decimal" step="0.5" min="0" max="16" data-log="sleepHours" value="${L.sleepHours ?? ''}"></label>
+          <input type="number" inputmode="decimal" step="0.25" min="0" max="24" data-log="sleepHours" value="${L.sleepHours ?? ''}"></label>
         <div class="field"><span>Glasses of water</span>
           <div class="counter">
             <button class="iconbtn" data-act="waterMinus" aria-label="Remove a glass">&minus;</button>
@@ -799,7 +898,7 @@ function renderToday() {
     <div class="card">
       <h2>Weekly habit</h2>
       <p style="margin:0 0 10px">${esc(plan.habit)}</p>
-      <button class="chip ${L.habit ? 'on' : ''}" data-act="habit">${L.habit ? '&#10003; Done today' : 'Mark as done'}</button>
+      <button class="chip ${L.habit ? 'on' : ''}" data-act="habit" aria-pressed="${!!L.habit}">${L.habit ? '&#10003; Done today' : 'Mark as done'}</button>
     </div>
 
     <div class="card">
@@ -816,7 +915,7 @@ function renderToday() {
       <div class="row between"><h2 style="margin:0">Meals</h2>
         ${veg === null ? '' : `<span class="pill ${veg ? 'veg' : 'nonveg'}">${veg ? 'Veg day' : 'Non-veg day'}</span>`}</div>
       <p class="muted small">Type what you ate and the app estimates the calories (about &plusmn;20%). <b><span id="kcalTotal">${kcalTotal.toLocaleString()}</span> of ${plan.calories.toLocaleString()} kcal</b> so far.</p>
-      ${mealSlots(p).map(([id, lbl], i) => `
+      ${mealSlots(p, L).map(([id, lbl], i) => `
         <div class="meal" id="meal-${id}">
           <h3>${esc(lbl)}</h3>
           <textarea class="food" rows="2" data-food="${id}" placeholder="${esc(MEAL_EXAMPLES[i] || MEAL_EXAMPLES[0])}" aria-label="What you ate for ${esc(lbl)}" autocomplete="off">${esc(food[id] || '')}</textarea>
@@ -824,7 +923,7 @@ function renderToday() {
           <div class="row">
             <div class="chips">
               ${[['good', 'Healthy'], ['ok', 'Okay'], ['heavy', 'Heavy']].map(([v, l]) =>
-                `<button class="chip ${v} ${meals[id] === v ? 'on' : ''}" data-meal="${id}" data-val="${v}">${l}</button>`).join('')}
+                `<button class="chip ${v} ${meals[id] === v ? 'on' : ''}" data-meal="${id}" data-val="${v}" aria-pressed="${meals[id] === v}">${l}</button>`).join('')}
             </div>
             <input class="kcal" type="number" inputmode="numeric" min="0" max="5000" step="10" data-kcal="${id}" value="${kcal[id] ?? ''}" placeholder="kcal" aria-label="${esc(lbl)} calories"><span class="muted small">kcal</span>
           </div>
@@ -856,7 +955,7 @@ function renderToday() {
       <h2>Sleep (last night)</h2>
       <div class="grid2">
         <label class="field"><span>Hours slept</span>
-          <input type="number" inputmode="decimal" step="0.5" min="0" max="16" data-log="sleepHours" value="${L.sleepHours ?? ''}"></label>
+          <input type="number" inputmode="decimal" step="0.25" min="0" max="24" data-log="sleepHours" value="${L.sleepHours ?? ''}"></label>
         <div></div>
       </div>
       ${scaleField('sleepQuality', 'Sleep quality', L.sleepQuality, 'poor', 'great')}
@@ -901,16 +1000,25 @@ let actBlank = null; // the day that has an empty extra activity row open
 function readActRows() {
   return [...document.querySelectorAll('.actrow')].map(r => {
     const min = $('[data-actmin]', r).value;
-    return { type: $('[data-acttype]', r).value, min: min === '' ? null : Number(min) };
+    return { type: $('[data-acttype]', r).value, min: min === '' || !inLimits('activityMin', Number(min)) ? null : Number(min) };
   });
 }
 
 function onTodayChange(e) {
   const t = e.target;
   const id = t.dataset.log;
-  // Typing already saved it. Re-drawing the quick-add bar on blur would swallow the tap that caused the blur.
-  if (e.type === 'change' && t.tagName !== 'SELECT' && !(t.dataset.kcal && t.value === '')) return;
   const k = viewDate;
+  syncLogs();
+  const limit = 'actmin' in t.dataset ? 'activityMin' : t.dataset.kcal ? 'kcal' : id === 'weight' ? 'weightKg' : LIMITS[id] ? id : '';
+  const num = limit === 'weightKg' && profile.units === 'us' ? Number(t.value) * KG_PER_LB : Number(t.value);
+  const bad = !!limit && ((t.validity && t.validity.badInput) || (t.value !== '' && !inLimits(limit, num)));
+  // Typing already saved it. Re-drawing the quick-add bar on blur would swallow the tap that caused the blur.
+  if (e.type === 'change' && t.tagName !== 'SELECT') {
+    if (bad) { t.setAttribute('aria-invalid', 'true'); toast(limitMsg(limit)); }
+    else if (t.dataset.kcal && t.value === '') t.value = (getLog(k).kcal || {})[t.dataset.kcal] ?? '';
+    return;
+  }
+  if (!bad) t.removeAttribute('aria-invalid');
   if ('acttype' in t.dataset || 'actmin' in t.dataset) {
     const rows = readActRows(), last = rows[rows.length - 1];
     if (last.type || last.min) actBlank = null;
@@ -919,10 +1027,8 @@ function onTodayChange(e) {
     return;
   }
   if (!id && !t.dataset.kcal && !t.dataset.food) return;
-  let v = t.value;
+  const v = bad ? '' : t.value;
   if (t.dataset.food) {
-    // Typing already saved it; re-drawing on blur would swallow a tap on "Add calories".
-    if (e.type === 'change') return;
     const slot = t.dataset.food;
     const f = Object.assign({}, getLog(k).food || {});
     if (v.trim()) f[slot] = v; else delete f[slot];
@@ -935,16 +1041,15 @@ function onTodayChange(e) {
     const L = getLog(k);
     const kc = Object.assign({}, L.kcal || {});
     const src = Object.assign({}, L.kcalSrc || {});
-    if (t.value === '') { delete kc[slot]; delete src[slot]; } else { kc[slot] = Number(t.value); src[slot] = 'manual'; }
+    if (v === '') { delete kc[slot]; delete src[slot]; } else { kc[slot] = Number(v); src[slot] = 'manual'; }
     setLog(k, { kcal: Object.keys(kc).length ? kc : '', kcalSrc: Object.keys(src).length ? src : '' });
-    if (t.value === '' && e.type === 'change') applyEstimate(k, slot);
+    if (v === '') applyEstimate(k, slot); // back to the app's own estimate
     else { const est = $(`#est-${slot}`); if (est) est.innerHTML = estimateHTML(slot, (getLog(k).food || {})[slot], src[slot]); refreshSummary(); }
     return;
   }
   if (!id) return;
   if (id === 'weight') {
-    const n = v === '' ? '' : Number(v);
-    setLog(k, { weightKg: n === '' ? '' : (profile.units === 'us' ? n * KG_PER_LB : n) });
+    setLog(k, { weightKg: v === '' ? '' : num });
   } else if (['steps', 'sleepHours', 'sleepQuality', 'mood', 'energy', 'stressLevel'].includes(id)) {
     setLog(k, { [id]: v === '' ? '' : Number(v) });
   } else {
@@ -956,23 +1061,31 @@ function onTodayChange(e) {
 function onTodayClick(e) {
   const b = e.target.closest('button');
   if (!b) return;
+  syncLogs();
+  // Past midnight with the page still showing the old day: adding water means today; anything else needs a fresh look.
+  if (rollDay() && !['waterPlus', 'mindPlus', 'voice'].includes(b.dataset.act)) {
+    redraw(renderToday);
+    toast("It's a new day, so this page now shows today.");
+    return;
+  }
   const k = viewDate, L = getLog(k);
-  const y = window.scrollY;
   if (b.dataset.addfood) {
+    const slot = b.dataset.slot;
     addCustomFood(b.dataset.addfood);
+    if (e.detail === 0 && !document.contains(b)) $(`[data-food="${slot}"]`).focus();
     return;
   }
   if (b.dataset.act === 'backupNow') { saveBackup(); return; }
   if (b.dataset.act === 'voice') { openVoice(); return; }
   if (b.dataset.act === 'catchUp') { catchUp = true; viewDate = addDays(todayKey(), -1); renderToday(); window.scrollTo(0, 0); return; }
-  if (b.dataset.act === 'skipCatchUp') { meta.skipCatchUp = addDays(todayKey(), -1); saveMeta(); renderToday(); return; }
+  if (b.dataset.act === 'skipCatchUp') { meta.skipCatchUp = addDays(todayKey(), -1); saveMeta(); redraw(renderToday); return; }
   if (b.dataset.act === 'catchUpDone') {
     catchUp = false; viewDate = todayKey(); renderToday(); window.scrollTo(0, 0);
     toast(hasEntry(addDays(todayKey(), -1)) ? 'Yesterday saved' : 'Nothing entered for yesterday');
     return;
   }
   if (b.dataset.act === 'quickMeal') {
-    const slots = mealSlots(profile).map(s => s[0]);
+    const slots = mealSlots(profile, L).map(s => s[0]);
     const next = slots.find(s => !(L.food || {})[s] && !(L.kcal || {})[s]) || slots[slots.length - 1];
     const box = $(`[data-food="${next}"]`);
     if (box) { box.scrollIntoView({ block: 'center', behavior: 'smooth' }); box.focus({ preventScroll: true }); }
@@ -994,7 +1107,7 @@ function onTodayClick(e) {
     switch (b.dataset.act) {
       case 'prevDay': viewDate = addDays(k, -1); break;
       case 'nextDay': if (k < todayKey()) viewDate = addDays(k, 1); break;
-      case 'waterPlus': setLog(k, { water: (L.water || 0) + 1 }); break;
+      case 'waterPlus': setLog(k, { water: Math.min(LIMITS.water[1], (L.water || 0) + 1) }); break;
       case 'waterMinus': setLog(k, { water: Math.max(0, (L.water || 0) - 1) || '' }); break;
       case 'actAdd': actBlank = k; break;
       case 'actRemove': {
@@ -1005,13 +1118,12 @@ function onTodayClick(e) {
         break;
       }
       case 'habit': setLog(k, { habit: L.habit ? '' : true }); break;
-      case 'mindPlus': setLog(k, { mindfulMin: (L.mindfulMin || 0) + 5 }); break;
+      case 'mindPlus': setLog(k, { mindfulMin: Math.min(LIMITS.mindfulMin[1], (L.mindfulMin || 0) + 5) }); break;
       case 'mindMinus': setLog(k, { mindfulMin: Math.max(0, (L.mindfulMin || 0) - 5) || '' }); break;
       default: return;
     }
   }
-  renderToday();
-  if (!b.dataset.act || !b.dataset.act.endsWith('Day')) window.scrollTo(0, y);
+  redraw(renderToday);
 }
 
 // ---------- Voice: tell the app about your day ----------
@@ -1024,11 +1136,11 @@ const ADDABLE = ['water', 'mindfulMin'];
 let rec = null, recOn = false, recErr = false, voiceDraft = null;
 
 const VFIELDS = [
-  ['sleepHours', 'Hours slept', 'num', { step: 0.5, min: 0, max: 16 }],
+  ['sleepHours', 'Hours slept', 'num', { step: 0.25, min: 0, max: 24 }],
   ['sleepQuality', 'Sleep quality', 'scale', ['poor', 'great']],
-  ['water', 'Glasses of water', 'num', { step: 1, min: 0, max: 30 }],
+  ['water', 'Glasses of water', 'num', { step: 1, min: 0, max: 40 }],
   ['steps', 'Steps', 'num', { step: 100, min: 0, max: 100000 }],
-  ['mindfulMin', 'Mindful minutes', 'num', { step: 5, min: 0, max: 300 }],
+  ['mindfulMin', 'Mindful minutes', 'num', { step: 5, min: 0, max: 600 }],
   ['mood', 'Mood', 'scale', ['low', 'great']],
   ['energy', 'Energy', 'scale', ['drained', 'full']],
   ['stressLevel', 'Stress', 'scale', ['calm', 'very stressed']],
@@ -1057,6 +1169,7 @@ function openVoice() {
   d.innerHTML = '<div class="sheet" id="vsheet"></div>';
   document.body.appendChild(d);
   document.body.classList.add('modal-open');
+  behindVoice().forEach(el => { el.inert = true; });
   d.addEventListener('click', onVoiceClick);
   d.addEventListener('input', onVoiceInput);
   d.addEventListener('change', onVoiceInput);
@@ -1064,17 +1177,26 @@ function openVoice() {
   startRec();
 }
 
+// Everything behind the voice window: out of reach for the keyboard and screen readers while it is open.
+const behindVoice = () => ['.topbar', '#app', '#tabbar'].map(s => $(s));
+const focusVoiceTitle = () => $('#vtitle').focus({ preventScroll: true }); // not the text box: that would pop up the phone keyboard
+
 function closeVoice() {
   stopRec(true);
   const d = $('#voiceDlg');
-  if (d) d.remove();
   document.body.classList.remove('modal-open');
+  behindVoice().forEach(el => { el.inert = false; });
+  if (d) {
+    d.remove();
+    const b = $('[data-act="voice"]');
+    if (b) b.focus({ preventScroll: true });
+  }
   voiceDraft = null;
 }
 
 function voiceListenView(text) {
   $('#vsheet').innerHTML = `
-    <h2 id="vtitle">Tell me about your day</h2>
+    <h2 id="vtitle" tabindex="-1">Tell me about your day</h2>
     <p class="muted small">For example: &ldquo;${esc(VOICE_EXAMPLE)}&rdquo;</p>
     <div class="vstat" id="vstat" role="status" aria-live="polite"></div>
     <textarea id="vtext" class="vtext" rows="5" aria-label="What you said" placeholder="Your words show up here. You can also type, or tap the mic on your keyboard.">${esc(text)}</textarea>
@@ -1084,6 +1206,7 @@ function voiceListenView(text) {
       <button class="btn secondary" data-act="vclose">Cancel</button>
     </div>`;
   setVoiceUI();
+  focusVoiceTitle();
 }
 
 function vStatus(t, warn) {
@@ -1208,11 +1331,12 @@ function nowText(key, L) {
 
 function voiceInput(key, kind, opts, v) {
   const val = v == null ? '' : v;
-  if (kind === 'num') return `<input type="number" inputmode="decimal" data-vf="${key}" value="${esc(val)}" step="${opts.step}" min="${opts.min}" max="${opts.max}">`;
-  if (kind === 'weight') return `<input type="number" inputmode="decimal" step="0.1" data-vf="${key}" value="${esc(val)}" placeholder="${profile.units === 'us' ? 'lb' : 'kg'}">`;
-  if (kind === 'text') return `<input type="text" data-vf="${key}" value="${esc(val)}">`;
-  if (kind === 'scale') return `<select data-vf="${key}">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${val === n ? 'selected' : ''}>${n}${n === 1 ? ' ' + opts[0] : n === 5 ? ' ' + opts[1] : ''}</option>`).join('')}</select>`;
-  if (kind === 'yesno') return `<select data-vf="${key}"><option value="yes" ${val === true ? 'selected' : ''}>Yes</option><option value="no" ${val === false ? 'selected' : ''}>Not yet</option></select>`;
+  const name = esc(VFIELDS.find(f => f[0] === key)[1]);
+  if (kind === 'num') return `<input type="number" inputmode="decimal" data-vf="${key}" aria-label="${name}" value="${esc(val)}" step="${opts.step}" min="${opts.min}" max="${opts.max}">`;
+  if (kind === 'weight') return `<input type="number" inputmode="decimal" step="0.1" data-vf="${key}" aria-label="${name}" value="${esc(val)}" placeholder="${profile.units === 'us' ? 'lb' : 'kg'}">`;
+  if (kind === 'text') return `<input type="text" data-vf="${key}" aria-label="${name}" value="${esc(val)}">`;
+  if (kind === 'scale') return `<select data-vf="${key}" aria-label="${name}">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${val === n ? 'selected' : ''}>${n}${n === 1 ? ' ' + opts[0] : n === 5 ? ' ' + opts[1] : ''}</option>`).join('')}</select>`;
+  if (kind === 'yesno') return `<select data-vf="${key}" aria-label="${name}"><option value="yes" ${val === true ? 'selected' : ''}>Yes</option><option value="no" ${val === false ? 'selected' : ''}>Not yet</option></select>`;
   return '';
 }
 
@@ -1231,7 +1355,7 @@ function voiceReviewView() {
     const est = estimateMeal(d.food[s], customFoods);
     rows.push(`<div class="vrow">
         <label class="vuse"><input type="checkbox" data-vuse="${key}" ${d.use[key] ? 'checked' : ''}> ${esc(lbl)}</label>
-        <textarea rows="2" data-vf="${key}">${esc(d.food[s])}</textarea>
+        <textarea rows="2" data-vf="${key}" aria-label="${esc(lbl)}">${esc(d.food[s])}</textarea>
         <div class="muted small" id="vest-${s}">${voiceEstText(est)}${cur ? ` &middot; adds to &ldquo;${esc(cur)}&rdquo;` : ''}</div>
       </div>`);
   });
@@ -1277,7 +1401,7 @@ function voiceReviewView() {
       </div>`);
   });
   $('#vsheet').innerHTML = `
-    <h2 id="vtitle">Check and save</h2>
+    <h2 id="vtitle" tabindex="-1">Check and save</h2>
     <p class="muted small heard">Heard: &ldquo;${esc(d.heard)}&rdquo;</p>
     <label class="field"><span>Save to</span>
       <select id="vday">${days.map(k => `<option value="${k}" ${k === d.day ? 'selected' : ''}>${esc(prettyDate(k))}${k >= addDays(t, -1) ? ', ' + esc(parseKey(k).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })) : ''}</option>`).join('')}</select></label>
@@ -1291,6 +1415,7 @@ function voiceReviewView() {
       <button class="btn secondary" data-act="vback">Back: add more</button>
       <button class="btn secondary" data-act="vclose">Cancel</button>
     </div>`;
+  if (document.activeElement === document.body) focusVoiceTitle();
 }
 
 // Read the check screen back into the draft.
@@ -1317,16 +1442,36 @@ function collectVoice() {
   if (day) d.day = day.value;
 }
 
+// Is this already one of the entries? ("rice" is not already in "fried rice")
+const listHas = (list, item, sep) => (sep + list.trim() + sep).includes(sep + item + sep);
+
 function saveVoice() {
   collectVoice();
+  syncLogs();
   const d = voiceDraft, k = d.day, L = getLog(k);
+  // Same limits as typing on Today.
+  const tooFar = (sel, id, n) => {
+    const el = $(sel, $('#vsheet'));
+    if (!(el && el.validity && el.validity.badInput) && (n === '' || n == null || inLimits(id, n))) return false;
+    if (el) { el.setAttribute('aria-invalid', 'true'); el.focus(); }
+    toast(limitMsg(id));
+    return true;
+  };
+  for (const [key, v] of Object.entries(d.fields)) {
+    if (!d.use[key] || !LIMITS[key]) continue;
+    const n = v === '' ? '' : key === 'weightKg' && profile.units === 'us' ? v * KG_PER_LB : ADDABLE.includes(key) && d.mode[key] === 'add' ? (L[key] || 0) + v : v;
+    if (tooFar(`[data-vf="${key}"]`, key, n)) return;
+  }
+  for (let i = 0; i < d.acts.length; i++) {
+    if (d.use['act.' + i] && tooFar(`[data-va="${i}"][data-k="min"]`, 'activityMin', d.acts[i].min)) return;
+  }
   const patch = {};
   let count = 0;
   Object.entries(d.fields).forEach(([key, v]) => {
     if (!d.use[key] || v === '' || v == null) return;
     count++;
     if (key === 'weightKg') patch.weightKg = profile.units === 'us' ? v * KG_PER_LB : v;
-    else if (key === 'mealNote') patch.mealNote = L.mealNote && !L.mealNote.includes(v) ? L.mealNote + '; ' + v : v;
+    else if (key === 'mealNote') patch.mealNote = !L.mealNote ? v : listHas(L.mealNote, v, '; ') ? L.mealNote : L.mealNote + '; ' + v;
     else if (key === 'goodThing') patch.goodThing = String(v).trim();
     else if (ADDABLE.includes(key) && d.mode[key] === 'add') patch[key] = (L[key] || 0) + v;
     else patch[key] = v;
@@ -1339,7 +1484,7 @@ function saveVoice() {
     text = String(text || '').trim();
     if (!d.use['food.' + s] || !text) return;
     count++;
-    food[s] = food[s] && food[s].trim() ? (food[s].includes(text) ? food[s] : food[s].trim() + ', ' + text) : text;
+    food[s] = food[s] && food[s].trim() ? (listHas(food[s], text, ', ') ? food[s] : food[s].trim() + ', ' + text) : text;
     slotsUsed.push(s);
   });
   if (slotsUsed.length) patch.food = food;
@@ -1349,7 +1494,7 @@ function saveVoice() {
   viewDate = k;
   slotsUsed.forEach(s => applyEstimate(k, s));
   closeVoice();
-  if (currentTab === 'today') renderToday(); else showTab('today');
+  if (currentTab === 'today') redraw(renderToday); else showTab('today');
   window.scrollTo(0, 0);
   toast(count ? `Saved ${count} ${count === 1 ? 'item' : 'items'} from what you said` : 'Saved your words in Notes');
 }
@@ -1372,6 +1517,7 @@ function onVoiceInput(e) {
   const el = e.target;
   if (el.id === 'vday' && e.type === 'change') { collectVoice(); voiceDefaults(); voiceReviewView(); return; }
   if (el.id === 'vtext') { setVoiceUI(); return; }
+  if (e.type === 'input') el.removeAttribute('aria-invalid');
   const key = el.dataset && el.dataset.vf;
   if (key && key.startsWith('food.')) {
     const s = key.slice(5), box = $('#vest-' + s);
@@ -1452,6 +1598,12 @@ function avg(arr) {
   return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
 }
 
+// For things that add up through the day, today is unfinished: leave it out once there is another day to go by.
+function avgFullDays(data) {
+  const past = data.slice(0, -1).map(d => d.v);
+  return past.some(v => v != null) ? avg(past) : avg(data.map(d => d.v));
+}
+
 function renderProgress() {
   $('#title').textContent = 'Progress';
   const p = profile, plan = computePlan(p), units = p.units, n = progressRange;
@@ -1491,8 +1643,8 @@ function renderProgress() {
       <div class="row between">
         <h2 style="margin:0">Last ${n} days</h2>
         <div class="chips">
-          <button class="chip ${n === 7 ? 'on' : ''}" data-range="7">7 days</button>
-          <button class="chip ${n === 30 ? 'on' : ''}" data-range="30">30 days</button>
+          <button class="chip ${n === 7 ? 'on' : ''}" data-range="7" aria-pressed="${n === 7}">7 days</button>
+          <button class="chip ${n === 30 ? 'on' : ''}" data-range="30" aria-pressed="${n === 30}">30 days</button>
         </div>
       </div>
     </div>
@@ -1502,15 +1654,16 @@ function renderProgress() {
         <div class="stat"><div class="v">${streak(k => !!(logs[k] && logs[k].habit))}</div><div class="k">day habit streak</div></div>
         <div class="stat"><div class="v">${logged}/${n}</div><div class="k">days logged</div></div>
         <div class="stat"><div class="v">${activeDays}</div><div class="k">active days (goal ${Math.round(plan.workoutDays * n / 7)})</div></div>
-        <div class="stat"><div class="v">${fmt1(avg(water.map(d => d.v)))}</div><div class="k">avg glasses of water (goal ${plan.waterGlasses})</div></div>
+        <div class="stat"><div class="v">${fmt1(avgFullDays(water))}</div><div class="k">avg glasses of water (goal ${plan.waterGlasses})</div></div>
         <div class="stat"><div class="v">${fmt1(avg(sleep.map(d => d.v)))}</div><div class="k">avg hours of sleep</div></div>
         <div class="stat"><div class="v">${mealScore.length ? Math.round(avg(mealScore)) + '%' : '-'}</div><div class="k">healthy meal score</div></div>
-        <div class="stat"><div class="v">${avg(cal.map(d => d.v)) == null ? '-' : Math.round(avg(cal.map(d => d.v))).toLocaleString()}</div><div class="k">avg kcal on logged days (goal ${plan.calories.toLocaleString()})</div></div>
-        <div class="stat"><div class="v">${fmt1(avg(mind.map(d => d.v)))}</div><div class="k">avg mindful minutes (goal ${plan.mindfulMin})</div></div>
+        <div class="stat"><div class="v">${avgFullDays(cal) == null ? '-' : Math.round(avgFullDays(cal)).toLocaleString()}</div><div class="k">avg kcal on logged days (goal ${plan.calories.toLocaleString()})</div></div>
+        <div class="stat"><div class="v">${fmt1(avgFullDays(mind))}</div><div class="k">avg mindful minutes (goal ${plan.mindfulMin})</div></div>
         <div class="stat"><div class="v">${fmt1(avg(stress.map(d => d.v)))}</div><div class="k">avg stress (1 to 5)</div></div>
         <div class="stat"><div class="v">${series('_', n).filter(d => logs[d.k] && logs[d.k].connected).length}</div><div class="k">days you connected with someone</div></div>
         <div class="stat"><div class="v">${wChange == null ? '-' : (wChange > 0 ? '+' : '') + round1(wChange) + ' ' + wUnit}</div><div class="k">weight change</div></div>
       </div>
+      <p class="muted small" style="margin:10px 0 0">Water, calorie and mindful averages leave out today until it's over.</p>
     </div>
     <div class="card chart"><h2>Weight (${wUnit})</h2>
       ${lineChart(weight, { title: 'Weight', join: true, target: safeTargetKg(p) ? toLb(safeTargetKg(p)) : null, targetLabel: 'target', fmt: v => `${round1(v)} ${wUnit}`, tick: v => round1(v) })}</div>
@@ -1704,8 +1857,8 @@ function renderSettings() {
     <div class="card">
       <h2>Units</h2>
       <div class="chips">
-        <button class="chip ${profile.units === 'us' ? 'on' : ''}" data-units="us">US (lb, ft, oz)</button>
-        <button class="chip ${profile.units === 'metric' ? 'on' : ''}" data-units="metric">Metric (kg, cm, L)</button>
+        <button class="chip ${profile.units === 'us' ? 'on' : ''}" data-units="us" aria-pressed="${profile.units === 'us'}">US (lb, ft, oz)</button>
+        <button class="chip ${profile.units === 'metric' ? 'on' : ''}" data-units="metric" aria-pressed="${profile.units === 'metric'}">Metric (kg, cm, L)</button>
       </div>
     </div>
     <div class="card">
@@ -1736,7 +1889,7 @@ function renderSettings() {
       <p class="muted small">Deletes your answers and every entry on this device. Download a backup first if you might want it.</p>
       <button class="btn danger" data-act="reset">Delete all my data</button>
     </div>
-    <p class="muted small" style="text-align:center">Healthy Living v1.4. Not medical advice.</p>`;
+    <p class="muted small" style="text-align:center">Healthy Living v${APP_VERSION}. Not medical advice.</p>`;
 }
 
 function onSettingsClick(e) {
@@ -1745,7 +1898,7 @@ function onSettingsClick(e) {
   if (b.dataset.units) {
     profile.units = b.dataset.units;
     saveProfile();
-    renderSettings();
+    redraw(renderSettings);
     toast('Units updated');
     return;
   }
@@ -1759,9 +1912,10 @@ function onSettingsClick(e) {
     case 'delFood':
       customFoods = customFoods.filter(f => f.name !== b.dataset.name);
       saveFoods();
-      renderSettings();
+      redraw(renderSettings);
       break;
     case 'restore':
+      holdUpdate();
       $('#restoreFile').click();
       break;
     case 'reset':
@@ -1770,10 +1924,13 @@ function onSettingsClick(e) {
         localStorage.removeItem(KEY_LOGS);
         localStorage.removeItem(KEY_FOODS);
         localStorage.removeItem(KEY_META);
+        localStorage.removeItem(KEY_DRAFT);
         customFoods = [];
         meta = {};
         profile = null;
         logs = {};
+        logsRaw = null;
+        logsUnsaved = false;
         startQuestionnaire();
       }
       break;
@@ -1787,12 +1944,14 @@ function onRestoreFile(e) {
   reader.onload = () => {
     try {
       const data = JSON.parse(reader.result);
-      if (data.app !== 'healthy-living' || !data.profile || typeof data.logs !== 'object') throw new Error('bad file');
+      if (!isPlain(data) || data.app !== 'healthy-living' || !validProfile(data.profile) || !isPlain(data.logs)) throw new Error('bad file');
       if (!confirm('Replace the data on this device with this backup?')) return;
-      profile = data.profile;
-      logs = data.logs;
-      if (Array.isArray(data.foods)) { customFoods = data.foods; saveFoods(); }
-      repairEstimates();
+      profile = cleanProfile(data.profile);
+      logs = cleanLogs(data.logs);
+      if (Array.isArray(data.foods)) { customFoods = cleanFoods(data.foods); saveFoods(); }
+      meta.lastBackup = new Date().toISOString(); // this file is the backup
+      refreshEstimates();
+      localStorage.removeItem(KEY_DRAFT);
       saveProfile();
       saveLogs();
       toast('Backup restored');
@@ -1825,46 +1984,93 @@ app.addEventListener('click', (e) => {
   if (currentTab === 'plan') return onPlanClick(e);
   if (currentTab === 'progress' && b && b.dataset.range) {
     progressRange = Number(b.dataset.range);
-    renderProgress();
+    redraw(renderProgress);
   }
 });
 $('#tabbar').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-tab]');
   if (!b) return;
+  rollDay();
   if (b.dataset.tab === 'today') viewDate = todayKey();
   showTab(b.dataset.tab);
 });
 
-let lastSeenToday = todayKey();
+// Did the date change since the page was drawn? Moves on to the new day if "today" was showing.
+function rollDay() {
+  const t = todayKey(), was = lastSeenToday;
+  if (t === was) return false;
+  lastSeenToday = t;
+  if (viewDate !== was) return false;
+  viewDate = t;
+  return true;
+}
+const isTyping = () => !!document.activeElement && document.activeElement.matches('#app input, #app textarea, #app select');
+
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible' || !profile) return;
-  const t = todayKey();
-  if (t !== lastSeenToday) {
-    if (viewDate === lastSeenToday) viewDate = t;
-    lastSeenToday = t;
-    if (currentTab) showTab(currentTab);
+  if (document.visibilityState !== 'visible') { applyUpdate(); return; }
+  if (swReg) swReg.update().catch(() => {});
+  if (profile && todayKey() !== lastSeenToday) {
+    rollDay();
+    if (currentTab) redraw(renderTab);
   }
+});
+// Left open past midnight. While someone is typing or talking, the page waits for them to finish.
+setInterval(() => {
+  if (!profile || !currentTab || todayKey() === lastSeenToday || isTyping() || $('#voiceDlg')) return;
+  rollDay();
+  redraw(renderTab);
+}, 30000);
+
+// Another window of the app saved something: show it here too.
+window.addEventListener('storage', (e) => {
+  if (e.key && !e.key.startsWith('hl.')) return;
+  const had = !!profile;
+  syncLogs();
+  profile = cleanProfile(store.get(KEY_PROFILE, null));
+  customFoods = cleanFoods(store.get(KEY_FOODS, []));
+  meta = asObject(store.get(KEY_META, {}));
+  if (!profile) {
+    if (had) { closeVoice(); startQuestionnaire(); }
+    return;
+  }
+  if (!had) { draft = null; showTab('today'); return; }
+  if (currentTab && !(document.hasFocus() && isTyping())) redraw(renderTab);
 });
 
 // ---------- Start ----------
-// Before v1.4, "200 g chicken" was read as 200 servings. Work those estimates out again; typed numbers stay.
-function repairEstimates() {
-  let changed = false;
+// When the food table improves, work out saved estimates again once. Numbers the person typed stay.
+const ESTIMATES = 2;
+function refreshEstimates() {
   Object.values(logs).forEach(L => {
-    Object.entries(L.kcal || {}).forEach(([slot, n]) => {
-      const text = (L.food || {})[slot];
-      if (!text || (L.kcalSrc || {})[slot] === 'manual' || n <= MAX_MEAL_KCAL) return;
-      const r = estimateMeal(text, customFoods);
-      if (r.total > 0 && !r.tooHigh) L.kcal[slot] = r.total; else delete L.kcal[slot];
-      changed = true;
+    Object.entries(asObject(L.food)).forEach(([slot, text]) => {
+      if (typeof text !== 'string' || (L.kcalSrc || {})[slot] === 'manual') return;
+      const r = estimateMeal(text, customFoods), old = (L.kcal || {})[slot];
+      if (r.total > 0 && !r.tooHigh) L.kcal = Object.assign({}, L.kcal, { [slot]: r.total });
+      else if (old > MAX_MEAL_KCAL) delete L.kcal[slot];
     });
   });
-  if (changed) saveLogs();
+  meta.estimates = ESTIMATES;
+  saveLogs();
+  saveMeta();
 }
-repairEstimates();
+if (Object.keys(logs).length && meta.estimates !== ESTIMATES) refreshEstimates();
 if (profile) showTab('today');
 else startQuestionnaire();
 
+// ---------- Updates ----------
+// sw.js downloads a new version in full before switching to it. The page then reloads itself when that can't interrupt anyone.
+// The file picker and share sheet also hide the page; a reload then would lose what they return.
+function holdUpdate() { holdUntil = Date.now() + 5 * 60000; }
+function applyUpdate() {
+  const editingAnswers = profile && !currentTab;
+  if (!updateReady || editingAnswers || logsUnsaved || $('#voiceDlg') || Date.now() < holdUntil) return;
+  if (document.visibilityState === 'hidden' || !touched) location.reload();
+}
+['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => { touched = true; }, { once: true, capture: true }));
+
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  if (navigator.serviceWorker.controller) {
+    navigator.serviceWorker.addEventListener('controllerchange', () => { updateReady = true; applyUpdate(); });
+  }
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(r => { swReg = r; return r.update(); }).catch(() => {}));
 }
