@@ -201,6 +201,31 @@ const UNIT_CUPS = {
   tsp: 1 / 48, teaspoon: 1 / 48, scoop: 0.5, ladle: 0.5, handful: 0.25
 };
 const UNIT_FACTORS = Object.assign({ serving: null, portion: null, helping: null, can: null, bottle: null }, UNIT_CUPS);
+// Typed weights and volumes, in grams (1 ml of food or drink is counted as 1 g).
+const WEIGHT_UNITS = {
+  g: 1, gm: 1, gms: 1, gram: 1, gramme: 1, kg: 1000, kgs: 1000, kilo: 1000, kilogram: 1000,
+  oz: 28.35, ounce: 28.35, lb: 453.6, lbs: 453.6, pound: 453.6,
+  ml: 1, milliliter: 1, millilitre: 1, l: 1000, liter: 1000, litre: 1000
+};
+// About how many grams one unit in the food table weighs, so "200 g chicken" can be turned into servings.
+const UNIT_GRAMS = {
+  bowl: 240, cup: 240, plate: 350, glass: 250, piece: 100, slice: 80, serving: 150, tbsp: 16, tsp: 5, handful: 28,
+  can: 355, bottle: 355, egg: 55
+};
+// Foods where the unit average above would be well off.
+const FOOD_GRAMS = {
+  bread: 30, chapati: 40, 'plain paratha': 70, 'aloo paratha': 120, 'paneer paratha': 130, 'gobi paratha': 120, naan: 90, 'butter naan': 100,
+  puri: 28, idli: 40, 'medu vada': 50, uttapam: 130, appam: 70, rice: 158, 'brown rice': 195, pasta: 220, noodles: 280,
+  'instant noodles': 75, oatmeal: 42, 'cereal with milk': 180, granola: 64, quinoa: 185, croissant: 57, muffin: 110, pancake: 40,
+  waffle: 75, tortilla: 40, 'pita bread': 60, bun: 55, sandwich: 150, burger: 215, cheeseburger: 215, pizza: 107, burrito: 280, wrap: 200,
+  'french fries': 117, momos: 20, egg: 50, 'fried egg': 46, fish: 150, 'fried fish': 100, 'grilled fish': 150, salmon: 170, tuna: 130,
+  prawns: 200, 'beef steak': 200, pork: 125, bacon: 8, sausage: 60, 'tandoori chicken': 130, 'fried chicken': 110,
+  paneer: 90, 'paneer tikka': 130, tofu: 100, avocado: 150, papad: 12, cheese: 25, butter: 14, wine: 150, spirits: 45,
+  'protein shake': 37, salad: 200, apple: 180, banana: 118, orange: 130, mango: 330, pear: 178, guava: 100, grapes: 150, papaya: 145,
+  watermelon: 150, berries: 145, pomegranate: 170, dates: 24, pakora: 20, dhokla: 50, kachori: 50, murukku: 30, biscuit: 11, chips: 28,
+  popcorn: 45, chocolate: 43, 'ice cream': 66, donut: 60, 'gulab jamun': 50, jalebi: 40, ladoo: 40, 'energy bar': 50
+};
+const MAX_MEAL_KCAL = 3000; // above this, a typed amount is almost always a slip
 const PIECE_UNITS = new Set(['slice', 'piece', 'pc', 'pcs', 'nos', 'no', 'each', 'whole']);
 const SIZE_FACTORS = { small: 0.7, little: 0.6, medium: 1, regular: 1, large: 1.4, big: 1.4, huge: 1.8, extra: 1 };
 const NUMBER_WORDS = {
@@ -249,12 +274,15 @@ function parseNumberToken(t) {
   return Object.prototype.hasOwnProperty.call(NUMBER_WORDS, t) ? NUMBER_WORDS[t] : null;
 }
 
+const isWeightUnit = (w) => Object.prototype.hasOwnProperty.call(WEIGHT_UNITS, w);
+
 // Look at the words just before a matched food for a quantity, a unit and a size.
 function readQuantity(words, food, after) {
-  let nums = [], unit = null, size = 1;
+  let nums = [], unit = null, size = 1, grams = null;
   words.forEach(w => {
     const n = parseNumberToken(w);
     if (n != null) nums.push({ w, n });
+    else if (isWeightUnit(w)) grams = WEIGHT_UNITS[w];
     else if (w in UNIT_FACTORS || PIECE_UNITS.has(w)) unit = w;
     else if (SIZE_FACTORS[w] != null) size *= SIZE_FACTORS[w];
   });
@@ -263,10 +291,17 @@ function readQuantity(words, food, after) {
   if (!nums.length && after) {
     const n = after.map(parseNumberToken).find(v => v != null);
     if (n != null) nums.push({ w: String(n), n });
+    const w = after.find(isWeightUnit);
+    if (n != null && w) grams = WEIGHT_UNITS[w];
   }
   const real = nums.filter(x => x.w !== 'a' && x.w !== 'an');
   const used = real.length ? real : nums;
   let qty = used.length ? used.reduce((p, x) => p * x.n, 1) : null;
+  if (grams && qty != null) {
+    const total = qty * grams;
+    // Your own foods have no known weight, so a weight counts as one serving.
+    return { qty: food.custom ? 1 : total / (FOOD_GRAMS[food.name] || UNIT_GRAMS[food.unit] || 150), grams: food.custom ? null : total };
+  }
   let factor = 1;
   if (unit && UNIT_CUPS[unit] != null && UNIT_CUPS[food.unit] != null) factor = UNIT_CUPS[unit] / UNIT_CUPS[food.unit];
   else if (unit === 'plate' && food.unit === 'serving') factor = 1.5;
@@ -289,6 +324,8 @@ function estimateMeal(text, custom) {
       for (let i = 0; i + L <= toks.length; i++) {
         let ok = true;
         for (let j = 0; j < L; j++) if (used[i + j] || toks[i + j] !== entry.toks[j]) { ok = false; break; }
+        // "chicken 65 g" is a weight, not the dish Chicken 65.
+        if (ok && L > 1 && /^\d+$/.test(entry.toks[L - 1]) && isWeightUnit(toks[i + L] || '')) ok = false;
         if (ok) {
           for (let j = 0; j < L; j++) used[i + j] = true;
           found.push({ start: i, end: i + L, food: entry.food });
@@ -296,26 +333,30 @@ function estimateMeal(text, custom) {
       }
     });
     if (!found.length) {
-      const meaningful = toks.filter(t => !FILLER.has(t) && parseNumberToken(t) == null && !(t in UNIT_FACTORS) && !PIECE_UNITS.has(t) && SIZE_FACTORS[t] == null);
+      const meaningful = toks.filter(t => !FILLER.has(t) && parseNumberToken(t) == null && !isWeightUnit(t) && !(t in UNIT_FACTORS) && !PIECE_UNITS.has(t) && SIZE_FACTORS[t] == null);
       if (meaningful.length) unknown.push(seg);
       return;
     }
     found.sort((a, b) => a.start - b.start);
     let prevEnd = 0;
+    // "chicken 200 g rice 100 g": every amount comes after its food.
+    const weightAt = (i) => parseNumberToken(toks[i] || '') != null && isWeightUnit(toks[i + 1] || '');
+    const amountsAfter = found[0].start === 0 && found.every(f => weightAt(f.end));
     found.forEach((f, i) => {
       const before = toks.slice(prevEnd, f.start);
       const next = found[i + 1] ? found[i + 1].start : toks.length;
       const after = toks.slice(f.end, Math.min(next, f.end + 2)).filter(t => t !== 'a' && t !== 'an');
-      const q = readQuantity(before, f.food, i === found.length - 1 ? after : null);
-      prevEnd = f.end;
-      items.push({ name: f.food.name, qty: q.qty, kcal: Math.round(f.food.kcal * q.qty), unit: f.food.unit, custom: !!f.food.custom });
+      const q = readQuantity(before, f.food, amountsAfter || i === found.length - 1 ? after : null);
+      prevEnd = amountsAfter ? f.end + 2 : f.end;
+      items.push({ name: f.food.name, qty: q.qty, kcal: Math.round(f.food.kcal * q.qty), unit: f.food.unit, grams: q.grams || null, custom: !!f.food.custom });
     });
   });
   const total = Math.round(items.reduce((s, x) => s + x.kcal, 0) / 10) * 10;
-  return { total, items, unknown };
+  return { total, items, unknown, tooHigh: total > MAX_MEAL_KCAL };
 }
 
 function describeItem(it) {
+  if (it.grams) return `${Math.round(it.grams)} g ${it.name} (${it.kcal})`;
   const q = Math.round(it.qty * 100) / 100;
   if (it.unit === 'egg') return `${q}-egg ${it.name} (${it.kcal})`;
   const plural = { glass: 'glasses', tsp: 'tsp', tbsp: 'tbsp', half: 'halves', handful: 'handfuls' };
@@ -323,4 +364,4 @@ function describeItem(it) {
   return `${q}${unit} ${it.name} (${it.kcal})`;
 }
 
-if (typeof module !== 'undefined') module.exports = { estimateMeal, describeItem, FOOD_TABLE };
+if (typeof module !== 'undefined') module.exports = { estimateMeal, MAX_MEAL_KCAL, describeItem, FOOD_TABLE };

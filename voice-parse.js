@@ -4,8 +4,10 @@
  * these rules read them, and the person checks everything before it is saved.
  *
  * parse(text, { isFood, units }) returns
- *   { fields: { sleepHours, sleepQuality, water, activityType, activityMin, steps, mindfulMin,
+ *   { fields: { sleepHours, sleepQuality, water, steps, mindfulMin,
  *               mood, energy, stressLevel, connected, weightKg, goodThing },
+ *     activities: [{ type, min, distance?, more? }]  (distance: minutes were estimated from it),
+ *     adds: { water, mindfulMin }  true when the person said "more" or "another",
  *     meals: [{ meal: 'breakfast'|'lunch'|'dinner'|'snack'|'', text }],
  *     unused: [clauses nothing was read from], yesterday: true when the recap is about yesterday }
  * Example: "I slept 7 hours. For breakfast I had 2 idlis with sambar, walked 30 minutes and drank 8 glasses of water."
@@ -58,7 +60,11 @@
     s = s.replace(/\b(\d+) (and )?(a )?quarter\b/g, '$1.25');
     s = s.replace(/\b(\d+)\.5 (an )?hours?\b/g, '$1.5 hours');
     s = s.replace(/\b(an|a) (hour|glass|bottle|liter|litre|cup)\b/g, '1 $2');
+    s = s.replace(/\bhalf (?:a )?(mile|km|kilometer|kilometre)\b/g, '0.5 $1');
+    s = s.replace(/\b(?:an|a) (mile|km|kilometer|kilometre)\b/g, '1 $1');
     s = s.replace(/\ba couple (of )?/g, '2 ');
+    // "another glass", "another 2 glasses" -> "1 more glass", "2 more glasses"
+    s = s.replace(/\banother (?:(\d+(?:\.\d+)?) )?(?=(?:glass|bottle|cup|tumbler|liter|litre|ml|ounce|oz)(?:e?s)?\b)/g, (m, n) => (n || 1) + ' more ');
     s = s.replace(/\b(\d+)\s*(hrs?|h)\b/g, '$1 hours').replace(/\b(\d+)\s*(mins?|m)\b/g, '$1 minutes');
     s = s.replace(/\bo'?\s?clock\b/g, '');
     s = s.replace(/(\d)\s*(pm|am)\b/g, '$1 $2');
@@ -119,7 +125,7 @@
   const num = (x) => Number(x);
   function minutesIn(c) {
     let total = 0, found = false;
-    c.replace(/\b(\d+(?:\.\d+)?) ?(hours?|minutes?)\b/g, (m, n, u) => { total += /hour/.test(u) ? num(n) * 60 : num(n); found = true; return m; });
+    c.replace(/\b(\d+(?:\.\d+)?) ?(?:more |extra |additional )?(hours?|minutes?)\b/g, (m, n, u) => { total += /hour/.test(u) ? num(n) * 60 : num(n); found = true; return m; });
     return found ? Math.round(total) : null;
   }
 
@@ -166,7 +172,10 @@
   }
 
   const OTHER_DRINKS = /\b(coffee|tea|chai|juice|milk|wine|beer|soda|coke|lassi|buttermilk|smoothie|shake|beers|whiskey|alcohol)\b/;
-  function readWater(c, f) {
+  const MORE = /\b(more|another|extra|additional)\b/;
+  function readWater(c, f, adds) {
+    let more = false;
+    c = c.replace(/(\d) (?:more|extra|additional) (?=[a-z])/g, (m, d) => { more = true; return d + ' '; });
     const waterSaid = /\bwater\b/.test(c);
     if (!waterSaid && !/\b(glass|glasses)\b/.test(c)) return false;
     if (!waterSaid && OTHER_DRINKS.test(c)) return false;
@@ -179,7 +188,11 @@
     if (g == null || !waterSaid && !/glass/.test(c)) return false;
     g = Math.round(g);
     if (g < 0 || g > 30) return false;
-    f.water = g;
+    if (more) {
+      // "6 glasses, then 2 more" is a total of 8; "2 more" alone adds to what is already logged.
+      if (f.water == null) adds.water = true;
+      f.water = (f.water || 0) + g;
+    } else { f.water = g; delete adds.water; }
     return true;
   }
 
@@ -194,16 +207,41 @@
     ['walking', /\b(walk|walked|walking|stroll|strolled|hike|hiked|hiking)\b/],
     ['other', /\b(worked out|work out|workout|exercised|exercise|dance|danced|dancing|zumba|aerobics|pilates|cardio)\b/]
   ];
-  function readActivity(c, f) {
+  // Minutes per km, for when only a distance is given (easy pace).
+  const MIN_PER_KM = { walking: 12.5, running: 7, cycling: 3 };
+  function distanceIn(c) {
+    const m = c.match(/\b(\d+(?:\.\d+)?) ?(?:more )?(k|kms?|kilomet(?:er|re)s?|miles?|mi)\b/);
+    if (!m) return null;
+    const mile = /^mi/.test(m[2]);
+    return { km: num(m[1]) * (mile ? 1.609 : 1), text: m[1] + (mile ? (m[1] === '1' ? ' mile' : ' miles') : ' km') };
+  }
+  function addActivity(acts, a) {
+    const last = acts[acts.length - 1];
+    // "I worked out, did yoga for 20 minutes": one activity told in two parts.
+    if (last && !a.more && (last.type === a.type || last.type === 'other' || a.type === 'other') && (last.min == null || a.min == null)) {
+      if (last.type === 'other') last.type = a.type;
+      if (last.min == null) { last.min = a.min; if (a.distance) last.distance = a.distance; }
+      return;
+    }
+    acts.push(a);
+  }
+  function readActivity(c, acts) {
     if (/\b(meditat\w*|pray\w*|breathing|pranayama)\b/.test(c) && !/\byoga\b/.test(c)) return false;
     if (/\b(slept|sleep|nap)\b/.test(c)) return false;
     if (/\b(didn't|did not|no|skipped|missed)\b(?: \w+){0,2} (walk|workout|exercise|gym|run|yoga)/.test(c)) return false;
     const a = ACTS.find(([, re]) => re.test(c));
     if (!a) return false;
-    if (a[0] === 'walking' && /\bwalked (to|into|over|in|out|around the (office|house|kitchen))\b/.test(c) && minutesIn(c) == null && !/steps/.test(c)) return false;
-    if (!f.activityType || f.activityType === 'other') f.activityType = a[0];
+    if (a[0] === 'walking' && /\bwalked (to|into|over|in|out|around the (office|house|kitchen))\b/.test(c) && minutesIn(c) == null && !distanceIn(c) && !/steps/.test(c)) return false;
+    const act = { type: a[0], min: null };
     const min = minutesIn(c);
-    if (min != null && min > 0 && min <= 600) f.activityMin = (f.activityMin || 0) + min;
+    if (min != null && min > 0 && min <= 600) act.min = min;
+    else {
+      const d = distanceIn(c), pace = MIN_PER_KM[a[0]];
+      const est = d && pace ? Math.max(5, Math.round(d.km * pace / 5) * 5) : 0;
+      if (est && est <= 600) { act.min = est; act.distance = d.text; }
+    }
+    if (MORE.test(c)) act.more = true;
+    addActivity(acts, act);
     return true;
   }
 
@@ -214,10 +252,13 @@
     return true;
   }
 
-  function readMindful(c, f) {
+  function readMindful(c, f, adds) {
     if (!/\b(meditat\w*|pray\w*|puja|pooja|breathing|pranayama|mindful\w*|journal\w*)\b/.test(c)) return false;
     const min = minutesIn(c);
-    if (min != null && min > 0 && min <= 300) f.mindfulMin = (f.mindfulMin || 0) + min;
+    if (min != null && min > 0 && min <= 300) {
+      if (f.mindfulMin == null && MORE.test(c)) adds.mindfulMin = true;
+      f.mindfulMin = (f.mindfulMin || 0) + min;
+    }
     return min != null;
   }
 
@@ -303,14 +344,22 @@
     const isFood = ctx.isFood || (() => false);
     const f = {};
     const meals = [];
+    const activities = [];
+    const adds = {};
     const unused = [];
     let lastFood = null;
-    let prev = '', prevSleep = false;
+    let prev = '', prevSleep = false, prevAct = false;
     clauses(text).forEach(c0 => {
       let c = c0;
       // "Slept badly. 6 hours." - a bare number of hours right after a sleep clause belongs to it.
       if (prevSleep && /^(?:(?:and|for|about|around|maybe|like|only|just|probably|roughly)\s+)*\d+(?:\.\d+)? hours?$/.test(c)) c = prev + ' ' + c;
-      prev = c; prevSleep = false;
+      // "I went for a walk, 30 minutes"
+      const lastAct = activities[activities.length - 1];
+      if (prevAct && lastAct && lastAct.min == null && /^(?:(?:and|for|about|around|maybe|like|only|just|probably|roughly)\s+)*\d+(?:\.\d+)? (?:hours?|minutes?)$/.test(c)) {
+        const min = minutesIn(c);
+        if (min > 0 && min <= 600) { lastAct.min = min; prevAct = false; return; }
+      }
+      prev = c; prevSleep = false; prevAct = false;
       const mm = c.match(MEAL_RE);
       if (mm && /\b(skipped|no|missed|didn't have|did not have|didn't eat|did not eat)\b(?: \w+)? (breakfast|lunch|dinner)\b/.test(c)) {
         f.mealNote = (f.mealNote ? f.mealNote + ', ' : '') + 'skipped ' + mealName(mm[1]);
@@ -335,11 +384,12 @@
       let hit = false;
       prevSleep = readSleep(c, f);
       hit = prevSleep || hit;
-      hit = readWater(c, f) || hit;
+      hit = readWater(c, f, adds) || hit;
       hit = readSteps(c, f) || hit;
       hit = readWeight(c, f, ctx.units) || hit;
-      hit = readMindful(c, f) || hit;
-      hit = readActivity(c, f) || hit;
+      hit = readMindful(c, f, adds) || hit;
+      prevAct = readActivity(c, activities);
+      hit = prevAct || hit;
       hit = readGood(c, f) || hit;
       hit = readConnected(c, f) || hit;
       if (!hit || !('goodThing' in f && c.includes(f.goodThing))) hit = readMood(c, f) || hit;
@@ -365,9 +415,8 @@
       if (h > 0 && h <= 16) f.sleepHours = Math.round(h * 2) / 2;
     }
     delete f._bed; delete f._wake;
-    if (f.activityMin && !f.activityType) f.activityType = 'other';
     const yesterday = /\byesterday\b/i.test(text) && !/\btoday\b/i.test(text);
-    return { fields: f, meals, unused, yesterday };
+    return { fields: f, activities, adds, meals, unused, yesterday };
   }
 
   // Which meal box a spoken meal goes in. slotIds is the app's list (m1..m4); null means "food note".

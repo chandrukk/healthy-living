@@ -167,7 +167,7 @@ const SCREENS = [
     title: 'Your goals', intro: 'Pick what matters most right now.',
     fields: [
       { id: 'goals', label: 'Top goals (pick up to 3)', type: 'multi', options: OPT.goals, max: 3 },
-      { id: 'targetWeight', label: 'Target weight (optional)', type: 'weight', key: 'targetKg', optional: true },
+      { id: 'targetWeight', label: 'Target weight (optional)', type: 'weight', key: 'targetKg', optional: true, showIf: d => !isMinor(d) },
       { id: 'pace', label: 'How fast do you want to change?', type: 'chips', options: OPT.pace }
     ]
   },
@@ -259,6 +259,9 @@ function validateScreen(i) {
     }
     if (f.type === 'height' && !isEmpty(v) && (v < 100 || v > 250)) return 'Please check your height.';
     if (f.type === 'weight' && !isEmpty(v) && (v < 30 || v > 300)) return `Please check: ${f.label}`;
+    if (f.key === 'targetKg' && !isEmpty(v) && !safeTargetKg(draft)) {
+      return `That target is below the usual healthy range for your height. Please choose ${fmtWeight(Math.ceil(lowestHealthyKg(draft.heightCm)), draft.units)} or more, or leave it blank.`;
+    }
   }
   return '';
 }
@@ -404,6 +407,9 @@ function onQuestionnaireSubmit(e) {
     renderQuestionnaire();
     return;
   }
+  // A new weight typed here is today's weight; without this an older logged one would still win.
+  if (profile && Math.abs(Number(draft.weightKg) - currentWeightKg(profile)) > 0.05) setLog(todayKey(), { weightKg: Number(draft.weightKg) });
+  if (isMinor(draft)) draft.targetKg = '';
   const startDate = profile && profile.startDate ? profile.startDate : todayKey();
   profile = Object.assign({}, draft, { startDate, updatedAt: new Date().toISOString() });
   saveProfile();
@@ -415,6 +421,7 @@ function onQuestionnaireSubmit(e) {
 
 function startQuestionnaire() {
   draft = profile ? JSON.parse(JSON.stringify(profile)) : newDraft();
+  if (profile) draft.weightKg = currentWeightKg(profile);
   qStep = 0;
   qError = '';
   currentTab = null;
@@ -443,8 +450,18 @@ function latestWeightKg() {
   return keys.length ? Number(logs[keys[keys.length - 1]].weightKg) : null;
 }
 
+const HEALTHY_BMI_MIN = 18.5;
+const currentWeightKg = (p) => latestWeightKg() || Number(p.weightKg);
+const isMinor = (p) => !isEmpty(p.age) && Number(p.age) < 18;
+const lowestHealthyKg = (cm) => HEALTHY_BMI_MIN * Math.pow(cm / 100, 2);
+// The target weight, or null when none is set or it would not be a healthy one to aim for.
+function safeTargetKg(p) {
+  const t = Number(p.targetKg);
+  return t && !isMinor(p) && t >= lowestHealthyKg(Number(p.heightCm)) - 0.5 ? t : null;
+}
+
 function computePlan(p) {
-  const kg = latestWeightKg() || Number(p.weightKg), cm = Number(p.heightCm), age = Number(p.age);
+  const kg = currentWeightKg(p), cm = Number(p.heightCm), age = Number(p.age);
   const sexAdj = p.sex === 'male' ? 5 : p.sex === 'female' ? -161 : -78;
   const bmr = 10 * kg + 6.25 * cm - 5 * age + sexAdj; // Mifflin-St Jeor
   const factor = { sitting: 1.2, walking: 1.375, feet: 1.55, physical: 1.725 }[p.typicalDay] || 1.2;
@@ -453,9 +470,13 @@ function computePlan(p) {
   const pace = hasCondition ? 'gentle' : p.pace;
   const goals = p.goals || [];
 
+  // HL-30: never cut calories for someone under 18 or already underweight.
+  const minor = isMinor(p);
+  const underweight = !minor && kg < lowestHealthyKg(cm);
+
   let calories = maintenance;
   let calNote = 'to maintain your weight';
-  if (goals.includes('lose')) {
+  if (goals.includes('lose') && !minor && !underweight) {
     calories = maintenance - { gentle: 250, steady: 400, ambitious: 500 }[pace];
     calNote = `for ${pace} weight loss`;
   } else if (goals.includes('strength')) {
@@ -506,7 +527,7 @@ function computePlan(p) {
 
   return {
     mindfulMin, needsSupport,
-    calories, calNote, maintenance: Math.round(maintenance), pace, hasCondition,
+    calories, calNote, maintenance: Math.round(maintenance), pace, hasCondition, minor, underweight,
     waterMl, waterGlasses, workoutDays, sessionMin, weeklyMin, steps,
     curSleep, bedtimeTarget, week, habitKey, habit: HABITS[habitKey], habits
   };
@@ -552,6 +573,24 @@ function setLog(k, patch) {
   if (Object.keys(cur).length) logs[k] = cur; else delete logs[k];
   saveLogs();
 }
+// HL-16: a day can hold several activities. activityMin (the total) and activityType (the longest one)
+// are kept beside the list, so charts, CSV and older backups keep working.
+function getActs(L) {
+  if (Array.isArray(L.activities)) return L.activities;
+  return L.activityType || L.activityMin ? [{ type: L.activityType || '', min: L.activityMin ?? null }] : [];
+}
+function actsPatch(list) {
+  const acts = list.filter(a => a.type || a.min);
+  const main = acts.reduce((best, a) => (!best || (a.min || 0) > (best.min || 0) ? a : best), null);
+  return {
+    activities: acts.length ? acts : '',
+    activityType: main ? main.type : '',
+    activityMin: acts.reduce((s, a) => s + (a.min || 0), 0) || ''
+  };
+}
+const actName = (type) => (OPT.exerciseTypes.concat([['other', 'Other']]).find(o => o[0] === type) || ['', 'Activity'])[1];
+const actText = (a) => actName(a.type) + (a.min ? ` ${a.min} min` : '');
+
 const hasEntry = (k) => !!logs[k] && Object.keys(logs[k]).length > 0;
 
 // ---------- Today ----------
@@ -602,11 +641,16 @@ function refreshSummary() {
 
 const MEAL_EXAMPLES = ['e.g. 2 slices bread with omelette', 'e.g. 3 chapatis with dal and bhindi', 'e.g. rice with fish curry and salad', 'e.g. banana and a handful of almonds'];
 
+const TOO_HIGH_MSG = (n) => `That comes to ${n.toLocaleString()} kcal, which looks too high, so it isn't counted. Please check the amounts.`;
+
 function estimateHTML(slot, text, src) {
   if (!text || !text.trim()) return '';
   const r = estimateMeal(text, customFoods);
   let html = '';
-  if (r.items.length) {
+  if (r.tooHigh) {
+    html += `<div class="small unknown">${esc(TOO_HIGH_MSG(r.total))} If it's right, type the calories below.</div>
+      <div class="muted small">${r.items.map(it => esc(describeItem(it))).join(' &middot; ')}</div>`;
+  } else if (r.items.length) {
     html += `<div><b>&asymp; ${r.total.toLocaleString()} kcal</b>${src === 'manual' ? ' <span class="muted">(you typed your own number below)</span>' : ''}</div>
       <div class="muted small">${r.items.map(it => esc(describeItem(it))).join(' &middot; ')}</div>`;
   }
@@ -624,7 +668,7 @@ function applyEstimate(k, slot) {
   const kc = Object.assign({}, L.kcal || {});
   if (src !== 'manual') {
     const r = text ? estimateMeal(text, customFoods) : { total: 0 };
-    if (r.total > 0) kc[slot] = r.total; else delete kc[slot];
+    if (r.total > 0 && !r.tooHigh) kc[slot] = r.total; else delete kc[slot];
     setLog(k, { kcal: Object.keys(kc).length ? kc : '' });
     const box = $(`[data-kcal="${slot}"]`);
     if (box && document.activeElement !== box) box.value = kc[slot] ?? '';
@@ -635,7 +679,8 @@ function applyEstimate(k, slot) {
 }
 
 function addCustomFood(name) {
-  const clean = name.replace(/^\s*(\d+(\.\d+)?|a|an|one|two|three|half)\s+/i, '').trim();
+  const clean = name.replace(/^\s*(\d+(\.\d+)?|a|an|one|two|three|half)\s*/i, '')
+    .replace(/^(g|gms?|grams?|kgs?|kilos?|oz|ounces?|lbs?|pounds?|ml|l|lit(er|re)s?)\s+(of\s+)?/i, '').trim();
   const ans = prompt(`About how many calories in one serving of "${clean}"?\nThe app will remember it for next time.`, '');
   if (ans == null) return;
   const n = Number(String(ans).replace(/[^0-9.]/g, ''));
@@ -708,6 +753,8 @@ function renderToday() {
   const inCatchUp = catchUp && k === yk;
   if (k !== yk) catchUp = false;
   const logStreak = streak(hasEntry);
+  const actRows = getActs(L).slice();
+  if (!actRows.length || actBlank === k) actRows.push({ type: '', min: null });
 
   app.innerHTML = `
     ${showCatchUp ? `<div class="banner warn row between"><span>You didn't log yesterday. Fill in sleep, mood and water in about 30 seconds?</span>
@@ -788,16 +835,19 @@ function renderToday() {
 
     <div class="card">
       <h2>Activity</h2>
-      <div class="grid2">
+      ${actRows.map((a, i) => `
+      <div class="actrow">
         <label class="field"><span>Type</span>
-          <select data-log="activityType">
+          <select data-acttype>
             <option value="">None</option>
             ${OPT.exerciseTypes.concat([['other', 'Other']]).map(([v, l]) =>
-              `<option value="${v}" ${L.activityType === v ? 'selected' : ''}>${l}</option>`).join('')}
+              `<option value="${v}" ${a.type === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select></label>
         <label class="field"><span>Minutes</span>
-          <input type="number" inputmode="numeric" min="0" max="600" data-log="activityMin" value="${L.activityMin ?? ''}"></label>
-      </div>
+          <input type="number" inputmode="numeric" min="0" max="600" data-actmin value="${a.min ?? ''}"></label>
+        ${actRows.length > 1 ? `<button class="iconbtn" data-act="actRemove" data-i="${i}" aria-label="Remove ${esc(actText(a))}">&times;</button>` : ''}
+      </div>`).join('')}
+      <button class="chip" data-act="actAdd" style="margin-bottom:12px">+ Add another activity</button>
       <label class="field"><span>Steps (optional, target ${plan.steps.toLocaleString()})</span>
         <input type="number" inputmode="numeric" min="0" max="100000" data-log="steps" value="${L.steps ?? ''}"></label>
     </div>
@@ -847,11 +897,28 @@ function renderToday() {
     <p class="muted small" style="text-align:center">Entries save automatically.</p>`;
 }
 
+let actBlank = null; // the day that has an empty extra activity row open
+function readActRows() {
+  return [...document.querySelectorAll('.actrow')].map(r => {
+    const min = $('[data-actmin]', r).value;
+    return { type: $('[data-acttype]', r).value, min: min === '' ? null : Number(min) };
+  });
+}
+
 function onTodayChange(e) {
   const t = e.target;
   const id = t.dataset.log;
-  if (!id && !t.dataset.kcal && !t.dataset.food) return;
+  // Typing already saved it. Re-drawing the quick-add bar on blur would swallow the tap that caused the blur.
+  if (e.type === 'change' && t.tagName !== 'SELECT' && !(t.dataset.kcal && t.value === '')) return;
   const k = viewDate;
+  if ('acttype' in t.dataset || 'actmin' in t.dataset) {
+    const rows = readActRows(), last = rows[rows.length - 1];
+    if (last.type || last.min) actBlank = null;
+    setLog(k, actsPatch(rows));
+    refreshSummary();
+    return;
+  }
+  if (!id && !t.dataset.kcal && !t.dataset.food) return;
   let v = t.value;
   if (t.dataset.food) {
     // Typing already saved it; re-drawing on blur would swallow a tap on "Add calories".
@@ -878,7 +945,7 @@ function onTodayChange(e) {
   if (id === 'weight') {
     const n = v === '' ? '' : Number(v);
     setLog(k, { weightKg: n === '' ? '' : (profile.units === 'us' ? n * KG_PER_LB : n) });
-  } else if (['activityMin', 'steps', 'sleepHours', 'sleepQuality', 'mood', 'energy', 'stressLevel'].includes(id)) {
+  } else if (['steps', 'sleepHours', 'sleepQuality', 'mood', 'energy', 'stressLevel'].includes(id)) {
     setLog(k, { [id]: v === '' ? '' : Number(v) });
   } else {
     setLog(k, { [id]: v });
@@ -929,6 +996,14 @@ function onTodayClick(e) {
       case 'nextDay': if (k < todayKey()) viewDate = addDays(k, 1); break;
       case 'waterPlus': setLog(k, { water: (L.water || 0) + 1 }); break;
       case 'waterMinus': setLog(k, { water: Math.max(0, (L.water || 0) - 1) || '' }); break;
+      case 'actAdd': actBlank = k; break;
+      case 'actRemove': {
+        const rows = readActRows(), i = Number(b.dataset.i);
+        if (i === rows.length - 1) actBlank = null;
+        rows.splice(i, 1);
+        setLog(k, actsPatch(rows));
+        break;
+      }
       case 'habit': setLog(k, { habit: L.habit ? '' : true }); break;
       case 'mindPlus': setLog(k, { mindfulMin: (L.mindfulMin || 0) + 5 }); break;
       case 'mindMinus': setLog(k, { mindfulMin: Math.max(0, (L.mindfulMin || 0) - 5) || '' }); break;
@@ -944,14 +1019,14 @@ function onTodayClick(e) {
 // voice-parse.js reads them with simple rules on this device, and nothing is saved until you check it.
 const MIC = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.59a6 6 0 0 0 5-5.91Z"/></svg>';
 const VOICE_EXAMPLE = 'I slept 7 hours. For breakfast I had 2 idlis with sambar, lunch was rice and dal. I walked 30 minutes, drank 8 glasses of water and felt good.';
+// Things you do in bits through the day: what you say can add to the log or set a new total.
+const ADDABLE = ['water', 'mindfulMin'];
 let rec = null, recOn = false, recErr = false, voiceDraft = null;
 
 const VFIELDS = [
   ['sleepHours', 'Hours slept', 'num', { step: 0.5, min: 0, max: 16 }],
   ['sleepQuality', 'Sleep quality', 'scale', ['poor', 'great']],
   ['water', 'Glasses of water', 'num', { step: 1, min: 0, max: 30 }],
-  ['activityType', 'Activity', 'activity'],
-  ['activityMin', 'Activity minutes', 'num', { step: 5, min: 0, max: 600 }],
   ['steps', 'Steps', 'num', { step: 100, min: 0, max: 100000 }],
   ['mindfulMin', 'Mindful minutes', 'num', { step: 5, min: 0, max: 300 }],
   ['mood', 'Mood', 'scale', ['low', 'great']],
@@ -1102,17 +1177,31 @@ function readVoice() {
   });
   if (notes.length) fields.mealNote = [fields.mealNote].concat(notes).filter(Boolean).join('; ');
   if (fields.weightKg != null && profile.units === 'us') fields.weightKg = Math.round(fields.weightKg / KG_PER_LB * 10) / 10;
-  voiceDraft = { heard: txt, day, fields, food, unused: r.unused, use: {}, keepNotes: true, yesterday: r.yesterday };
+  voiceDraft = { heard: txt, day, fields, food, acts: r.activities, adds: r.adds, mode: {}, unused: r.unused, use: {}, keepNotes: true, yesterday: r.yesterday };
+  voiceDefaults();
   Object.keys(fields).forEach(k => { voiceDraft.use[k] = true; });
   Object.keys(food).forEach(s => { voiceDraft.use['food.' + s] = true; });
   voiceReviewView();
+}
+
+// What starts out as "add" or ticked depends on what the chosen day already holds.
+function voiceDefaults() {
+  const d = voiceDraft, L = getLog(d.day), logged = getActs(L);
+  ADDABLE.forEach(k => {
+    if (!(k in d.fields)) return;
+    // A day's total can't go down, so a smaller number must be on top of what is there.
+    d.mode[k] = L[k] && (d.adds[k] || d.fields[k] < L[k]) ? 'add' : 'set';
+  });
+  d.acts.forEach((a, i) => {
+    a.already = !a.more && logged.some(x => x.type === a.type && (a.min == null || x.min === a.min));
+    d.use['act.' + i] = !a.already;
+  });
 }
 
 function nowText(key, L) {
   const v = L[key];
   if (v == null || v === '') return '';
   if (key === 'connected') return v ? 'Yes' : 'Not yet';
-  if (key === 'activityType') return (OPT.exerciseTypes.concat([['other', 'Other']]).find(o => o[0] === v) || [v, v])[1];
   if (key === 'weightKg') return profile.units === 'us' ? round1(v / KG_PER_LB) + ' lb' : round1(v) + ' kg';
   return String(v);
 }
@@ -1124,9 +1213,11 @@ function voiceInput(key, kind, opts, v) {
   if (kind === 'text') return `<input type="text" data-vf="${key}" value="${esc(val)}">`;
   if (kind === 'scale') return `<select data-vf="${key}">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${val === n ? 'selected' : ''}>${n}${n === 1 ? ' ' + opts[0] : n === 5 ? ' ' + opts[1] : ''}</option>`).join('')}</select>`;
   if (kind === 'yesno') return `<select data-vf="${key}"><option value="yes" ${val === true ? 'selected' : ''}>Yes</option><option value="no" ${val === false ? 'selected' : ''}>Not yet</option></select>`;
-  if (kind === 'activity') return `<select data-vf="${key}">${OPT.exerciseTypes.concat([['other', 'Other']]).map(([o, l]) => `<option value="${o}" ${val === o ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
   return '';
 }
+
+const voiceEstText = (est) => est.tooHigh ? esc(TOO_HIGH_MSG(est.total))
+  : est.total ? `&asymp; ${est.total.toLocaleString()} kcal` : 'No calorie estimate yet. You can add it on Today.';
 
 function voiceReviewView() {
   const d = voiceDraft, L = getLog(d.day), t = todayKey();
@@ -1141,13 +1232,41 @@ function voiceReviewView() {
     rows.push(`<div class="vrow">
         <label class="vuse"><input type="checkbox" data-vuse="${key}" ${d.use[key] ? 'checked' : ''}> ${esc(lbl)}</label>
         <textarea rows="2" data-vf="${key}">${esc(d.food[s])}</textarea>
-        <div class="muted small" id="vest-${s}">${est.total ? `&asymp; ${est.total.toLocaleString()} kcal` : 'No calorie estimate yet. You can add it on Today.'}${cur ? ` &middot; adds to &ldquo;${esc(cur)}&rdquo;` : ''}</div>
+        <div class="muted small" id="vest-${s}">${voiceEstText(est)}${cur ? ` &middot; adds to &ldquo;${esc(cur)}&rdquo;` : ''}</div>
+      </div>`);
+  });
+  const logged = getActs(L);
+  d.acts.forEach((a, i) => {
+    const key = 'act.' + i;
+    const hints = [];
+    if (a.distance) hints.push(`Minutes estimated from ${esc(a.distance)}`);
+    if (a.already) hints.push('Already logged. Tick it if this was another one');
+    else if (logged.length) hints.push(`Adds to ${esc(logged.map(actText).join(', '))}`);
+    rows.push(`<div class="vrow">
+        <label class="vuse"><input type="checkbox" data-vuse="${key}" ${d.use[key] ? 'checked' : ''}> Activity</label>
+        <div class="grid2">
+          <select data-va="${i}" data-k="type" aria-label="Activity type">${OPT.exerciseTypes.concat([['other', 'Other']]).map(([o, l]) => `<option value="${o}" ${a.type === o ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <input type="number" inputmode="numeric" min="0" max="600" step="5" data-va="${i}" data-k="min" value="${a.min ?? ''}" placeholder="minutes" aria-label="Activity minutes">
+        </div>
+        ${hints.length ? `<div class="muted small">${hints.join('. ')}</div>` : ''}
       </div>`);
   });
   VFIELDS.forEach(([key, lbl, kind, opts]) => {
     if (!(key in d.fields)) return;
     const now = key === 'mealNote' ? '' : nowText(key, L);
     const shown = d.fields[key];
+    if (ADDABLE.includes(key) && L[key]) {
+      rows.push(`<div class="vrow">
+        <label class="vuse"><input type="checkbox" data-vuse="${key}" ${d.use[key] ? 'checked' : ''}> ${esc(lbl)}</label>
+        <div class="grid2">
+          ${voiceInput(key, kind, opts, shown)}
+          <select data-vmode="${key}" aria-label="${esc(lbl)}: add or set the total">
+            <option value="add" ${d.mode[key] === 'add' ? 'selected' : ''}>Add to ${L[key]}</option>
+            <option value="set" ${d.mode[key] === 'set' ? 'selected' : ''}>New total</option>
+          </select>
+        </div></div>`);
+      return;
+    }
     const replaces = now && nowText(key, Object.assign({}, L, { [key]: key === 'weightKg' && profile.units === 'us' ? shown * KG_PER_LB : shown })) !== now
       ? `<div class="muted small">Replaces ${esc(now)}</div>` : '';
     const adds = key === 'mealNote' && L.mealNote ? `<div class="muted small">Adds to &ldquo;${esc(L.mealNote)}&rdquo;</div>` : '';
@@ -1188,6 +1307,10 @@ function collectVoice() {
     else if (kind === 'num' || kind === 'scale' || kind === 'weight') v = v === '' ? '' : Number(v);
     d.fields[key] = v;
   });
+  document.querySelectorAll('#vsheet [data-va]').forEach(el => {
+    d.acts[Number(el.dataset.va)][el.dataset.k] = el.dataset.k === 'min' ? (el.value === '' ? null : Number(el.value)) : el.value;
+  });
+  document.querySelectorAll('#vsheet [data-vmode]').forEach(el => { d.mode[el.dataset.vmode] = el.value; });
   const keep = $('#vkeep');
   if (keep) d.keepNotes = keep.checked;
   const day = $('#vday');
@@ -1205,8 +1328,11 @@ function saveVoice() {
     if (key === 'weightKg') patch.weightKg = profile.units === 'us' ? v * KG_PER_LB : v;
     else if (key === 'mealNote') patch.mealNote = L.mealNote && !L.mealNote.includes(v) ? L.mealNote + '; ' + v : v;
     else if (key === 'goodThing') patch.goodThing = String(v).trim();
+    else if (ADDABLE.includes(key) && d.mode[key] === 'add') patch[key] = (L[key] || 0) + v;
     else patch[key] = v;
   });
+  const newActs = d.acts.filter((a, i) => d.use['act.' + i]).map(a => ({ type: a.type, min: a.min }));
+  if (newActs.length) { count += newActs.length; Object.assign(patch, actsPatch(getActs(L).concat(newActs))); }
   const food = Object.assign({}, L.food || {});
   const slotsUsed = [];
   Object.entries(d.food).forEach(([s, text]) => {
@@ -1244,13 +1370,13 @@ function onVoiceClick(e) {
 
 function onVoiceInput(e) {
   const el = e.target;
-  if (el.id === 'vday' && e.type === 'change') { collectVoice(); voiceReviewView(); return; }
+  if (el.id === 'vday' && e.type === 'change') { collectVoice(); voiceDefaults(); voiceReviewView(); return; }
   if (el.id === 'vtext') { setVoiceUI(); return; }
   const key = el.dataset && el.dataset.vf;
   if (key && key.startsWith('food.')) {
     const s = key.slice(5), box = $('#vest-' + s);
     const est = estimateMeal(el.value, customFoods);
-    if (box) box.innerHTML = est.total ? `&asymp; ${est.total.toLocaleString()} kcal` : 'No calorie estimate yet. You can add it on Today.';
+    if (box) box.innerHTML = voiceEstText(est);
   }
 }
 
@@ -1287,10 +1413,10 @@ function lineChart(data, opts) {
   const x = (i) => pl + (i * (W - pl - pr)) / Math.max(1, data.length - 1);
   const y = (v) => pt + (H - pt - pb) * (1 - (v - min) / (max - min));
 
-  // Path with gaps for missing days
+  // Path with gaps for missing days, unless opts.join (weight is only logged a few times a week)
   let path = '', pen = false;
   data.forEach((d, i) => {
-    if (d.v == null) { pen = false; return; }
+    if (d.v == null) { if (!opts.join) pen = false; return; }
     path += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(d.v).toFixed(1)} `;
     pen = true;
   });
@@ -1302,7 +1428,7 @@ function lineChart(data, opts) {
   const xTicks = xIdx.map(i => {
     const d = parseKey(data[i].k);
     const lbl = data.length <= 7 ? d.toLocaleDateString(undefined, { weekday: 'narrow' }) : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    return `<text class="tick" x="${x(i)}" y="${H - 6}" text-anchor="middle">${esc(lbl)}</text>`;
+    return `<text class="tick" x="${x(i)}" y="${H - 6}" text-anchor="${data.length > 7 && i === data.length - 1 ? 'end' : 'middle'}">${esc(lbl)}</text>`;
   }).join('');
   const target = opts.target != null ? `
     <line class="target" x1="${pl}" x2="${W - pr}" y1="${y(opts.target)}" y2="${y(opts.target)}"/>
@@ -1336,6 +1462,7 @@ function renderProgress() {
   const energy = series('energy', n);
   const water = series('water', n);
   const act = series('activityMin', n);
+  const steps = series('steps', n);
   const stress = series('stressLevel', n);
   const mind = series('mindfulMin', n);
   const cal = [];
@@ -1386,7 +1513,7 @@ function renderProgress() {
       </div>
     </div>
     <div class="card chart"><h2>Weight (${wUnit})</h2>
-      ${lineChart(weight, { title: 'Weight', target: p.targetKg ? toLb(Number(p.targetKg)) : null, targetLabel: 'target', fmt: v => `${round1(v)} ${wUnit}`, tick: v => round1(v) })}</div>
+      ${lineChart(weight, { title: 'Weight', join: true, target: safeTargetKg(p) ? toLb(safeTargetKg(p)) : null, targetLabel: 'target', fmt: v => `${round1(v)} ${wUnit}`, tick: v => round1(v) })}</div>
     <div class="card chart"><h2>Sleep (hours)</h2>
       ${lineChart(sleep, { title: 'Sleep', target: 7, targetLabel: '7 h', min: 0, fmt: v => `${v} h` })}</div>
     <div class="card chart"><h2>Mood (1 to 5)</h2>
@@ -1398,18 +1525,24 @@ function renderProgress() {
     <div class="card chart"><h2>Calories (kcal)</h2>
       ${lineChart(cal, { title: 'Calories', min: 0, target: plan.calories, targetLabel: `${plan.calories.toLocaleString()} kcal`, fmt: v => `${v} kcal` })}</div>
     <div class="card chart"><h2>Activity (minutes)</h2>
-      ${lineChart(act, { title: 'Activity', min: 0, target: plan.sessionMin, targetLabel: `${plan.sessionMin} min`, fmt: v => `${v} min` })}</div>`;
+      ${lineChart(act, { title: 'Activity', min: 0, target: plan.sessionMin, targetLabel: `${plan.sessionMin} min`, fmt: v => `${v} min` })}</div>
+    <div class="card chart"><h2>Steps</h2>
+      ${lineChart(steps, { title: 'Steps', min: 0, target: plan.steps, targetLabel: plan.steps.toLocaleString(), fmt: v => `${v.toLocaleString()} steps`, tick: v => v >= 1000 ? round1(v / 1000) + 'k' : Math.round(v) })}</div>`;
 }
 
 // ---------- Plan ----------
 function renderPlan() {
   $('#title').textContent = 'My plan';
   const p = profile, plan = computePlan(p), units = p.units;
-  const bmi = p.weightKg / Math.pow(p.heightCm / 100, 2);
+  const kg = currentWeightKg(p);
+  const bmi = kg / Math.pow(p.heightCm / 100, 2);
   const goalNames = (p.goals || []).map(g => (OPT.goals.find(o => o[0] === g) || [g, g])[1]).join(', ');
   const types = (p.exerciseTypes || []).map(t => (OPT.exerciseTypes.find(o => o[0] === t) || [t, t])[1]);
   app.innerHTML = `
     ${plan.needsSupport ? `<div class="banner warn">${esc(SUPPORT_MSG)}</div>` : ''}
+    ${plan.minor ? '<div class="banner warn">You\'re under 18, so the app doesn\'t set weight-loss calories or a target weight. Growing bodies need enough food. These numbers are rough guides, so please talk with a parent and your doctor about what\'s right for you.</div>' : ''}
+    ${plan.underweight ? '<div class="banner warn">Your weight is below the usual healthy range for your height, so your calories are set to at least maintain it, not lose. Please talk with your doctor before trying to lose weight.</div>' : ''}
+    ${!plan.minor && p.targetKg && !safeTargetKg(p) ? `<div class="banner warn">Your target weight is below the usual healthy range for your height (about ${esc(fmtWeight(lowestHealthyKg(p.heightCm), units))} or more), so the app isn\'t using it. You can change it in Update my answers.</div>` : ''}
     ${plan.hasCondition ? '<div class="banner warn">You noted a health condition, so your pace is set to gentle. Please confirm these targets with your doctor.</div>' : ''}
     <div class="card">
       <h2>Your daily targets</h2>
@@ -1442,7 +1575,7 @@ function renderPlan() {
     <div class="card">
       <h2>Your profile</h2>
       <ul class="plan-list">
-        <li><b>${esc(fmtHeight(p.heightCm, units))}, ${esc(fmtWeight(p.weightKg, units))}</b><span class="muted">BMI ${round1(bmi)}${p.targetKg ? `. Target weight ${esc(fmtWeight(p.targetKg, units))}` : ''}</span></li>
+        <li><b>${esc(fmtHeight(p.heightCm, units))}, ${esc(fmtWeight(kg, units))}</b><span class="muted">${plan.minor ? 'Latest weight' : `BMI ${round1(bmi)}, from your latest weight`}${safeTargetKg(p) ? `. Target weight ${esc(fmtWeight(p.targetKg, units))}` : ''}</span></li>
         <li><b>Eating style</b><span class="muted">${esc((OPT.eatingStyle.find(o => o[0] === p.eatingStyle) || ['', '-'])[1])}${p.eatingStyle === 'mixed' ? `. Veg days: ${esc(OPT.weekdays.filter(o => (p.vegDays || []).includes(o[0])).map(o => o[1]).join(', ') || 'none')}` : ''}${p.avoid ? `. Avoid: ${esc(p.avoid)}` : ''}</span></li>
       </ul>
       <button class="btn secondary" data-act="editAnswers" style="margin-top:10px">Update my answers</button>
@@ -1528,7 +1661,7 @@ function onPlanChange(e) {
 const CSV_COLS = ['date', 'weight_kg', 'water_glasses', 'activity_type', 'activity_minutes', 'steps', 'sleep_hours',
   'sleep_quality', 'mood', 'energy', 'stress', 'mindful_minutes', 'connected', 'good_thing', 'habit_done', 'veg_day',
   'calories_total', 'meal1', 'meal2', 'meal3', 'meal4', 'meal1_kcal', 'meal2_kcal', 'meal3_kcal', 'meal4_kcal',
-  'meal1_food', 'meal2_food', 'meal3_food', 'meal4_food', 'meal_note', 'notes'];
+  'meal1_food', 'meal2_food', 'meal3_food', 'meal4_food', 'meal_note', 'notes', 'activities'];
 
 function csvCell(v) {
   if (v == null) return '';
@@ -1544,7 +1677,7 @@ function toCSV() {
     const veg = isVegDay(profile, k);
     rows.push([k, L.weightKg != null ? round1(L.weightKg) : '', L.water, L.activityType, L.activityMin, L.steps, L.sleepHours,
       L.sleepQuality, L.mood, L.energy, L.stressLevel, L.mindfulMin, L.connected === true ? 1 : (L.connected === false ? 0 : ''), L.goodThing, L.habit ? 1 : 0,
-      veg === null ? '' : (veg ? 1 : 0), total || '', m.m1, m.m2, m.m3, m.m4, c.m1, c.m2, c.m3, c.m4, fd.m1, fd.m2, fd.m3, fd.m4, L.mealNote, L.notes].map(csvCell).join(','));
+      veg === null ? '' : (veg ? 1 : 0), total || '', m.m1, m.m2, m.m3, m.m4, c.m1, c.m2, c.m3, c.m4, fd.m1, fd.m2, fd.m3, fd.m4, L.mealNote, L.notes, getActs(L).map(actText).join('; ')].map(csvCell).join(','));
   });
   return rows.join('\n');
 }
@@ -1603,7 +1736,7 @@ function renderSettings() {
       <p class="muted small">Deletes your answers and every entry on this device. Download a backup first if you might want it.</p>
       <button class="btn danger" data-act="reset">Delete all my data</button>
     </div>
-    <p class="muted small" style="text-align:center">Healthy Living v1.3. Not medical advice.</p>`;
+    <p class="muted small" style="text-align:center">Healthy Living v1.4. Not medical advice.</p>`;
 }
 
 function onSettingsClick(e) {
@@ -1659,6 +1792,7 @@ function onRestoreFile(e) {
       profile = data.profile;
       logs = data.logs;
       if (Array.isArray(data.foods)) { customFoods = data.foods; saveFoods(); }
+      repairEstimates();
       saveProfile();
       saveLogs();
       toast('Backup restored');
@@ -1675,7 +1809,7 @@ function onRestoreFile(e) {
 app.addEventListener('submit', (e) => { if (e.target.id === 'qform') onQuestionnaireSubmit(e); });
 app.addEventListener('input', (e) => {
   if (!currentTab) onQuestionnaireInput(e);
-  else if (currentTab === 'today' && (e.target.dataset.log || e.target.dataset.kcal || e.target.dataset.food)) onTodayChange(e);
+  else if (currentTab === 'today' && (e.target.dataset.log || e.target.dataset.kcal || e.target.dataset.food || 'actmin' in e.target.dataset)) onTodayChange(e);
 });
 app.addEventListener('change', (e) => {
   if (e.target.id === 'restoreFile') return onRestoreFile(e);
@@ -1713,6 +1847,21 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ---------- Start ----------
+// Before v1.4, "200 g chicken" was read as 200 servings. Work those estimates out again; typed numbers stay.
+function repairEstimates() {
+  let changed = false;
+  Object.values(logs).forEach(L => {
+    Object.entries(L.kcal || {}).forEach(([slot, n]) => {
+      const text = (L.food || {})[slot];
+      if (!text || (L.kcalSrc || {})[slot] === 'manual' || n <= MAX_MEAL_KCAL) return;
+      const r = estimateMeal(text, customFoods);
+      if (r.total > 0 && !r.tooHigh) L.kcal[slot] = r.total; else delete L.kcal[slot];
+      changed = true;
+    });
+  });
+  if (changed) saveLogs();
+}
+repairEstimates();
 if (profile) showTab('today');
 else startQuestionnaire();
 

@@ -280,3 +280,7 @@ body.modal-open { overflow: hidden; }
 .vrow.inline { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .vrow.inline > input, .vrow.inline > select { width: 46%; flex: 0 0 46%; margin-top: 0; }
 .vrow.inline .muted { margin: 2px 0 0 28px; }
+
+/* Several activities a day */
+.actrow { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; }
+.actrow .iconbtn { margin-bottom: 14px; }
