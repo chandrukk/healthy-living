@@ -2,9 +2,9 @@
 // Each release is saved as one complete set. The app always opens from that set, so a server problem or a
 // half-loaded page can never replace a working version.
 // On every release, raise VERSION here and APP_VERSION in app.js together: that is what makes phones update.
-const VERSION = '1.5';
+const VERSION = '1.6';
 const CACHE = 'healthy-living-v' + VERSION;
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'foods.js', 'voice-parse.js', 'manifest.webmanifest',
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'foods.js', 'voice-parse.js', 'insights.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 // Fetch past every cache, and refuse anything that isn't this release (an error page, or files from the last one).
